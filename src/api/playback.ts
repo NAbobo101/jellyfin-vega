@@ -13,6 +13,19 @@ import { say } from '../debug/log';
 
 const TICKS_PER_MS = 10_000;
 
+/**
+ * Cues ja buscadas nesta sessao, por URL (que carrega o item e o indice da faixa).
+ *
+ * Trocar de legenda ida e volta era pagar a extracao do servidor de novo - 23 s
+ * medidos. O teto existe para nao segurar dezenas de faixas de um item que tem
+ * 92 legendas.
+ */
+const cueCache = new Map<string, Cue[]>();
+const CUE_CACHE_MAX = 8;
+
+/** Se ja temos as cues, nao ha espera - e quem chama nem precisa pausar. */
+export const hasCachedCues = (url: string) => cueCache.has(url);
+
 /** Extrair legenda embutida com ffmpeg leva tempo na primeira vez. */
 const SUBTITLE_TIMEOUT_MS = 90_000;
 
@@ -294,12 +307,24 @@ export const fetchSubtitleCues = async (url: string): Promise<Cue[]> => {
   // Timeout bem maior que o padrao: numa legenda EMBUTIDA o Jellyfin extrai
   // com ffmpeg na hora do pedido, e a primeira busca de um arquivo grande
   // passou de 15 s no aparelho. Depois disso o servidor serve do cache.
+  const t0 = Date.now();
   const { data } = await api.axiosInstance.get(url, {
     responseType: 'text',
     transformResponse: [(raw: unknown) => raw],
     timeout: SUBTITLE_TIMEOUT_MS,
   });
+  const t1 = Date.now();
   const cues = parseSubtitles(typeof data === 'string' ? data : String(data));
+  const t2 = Date.now();
+  // Medido separado de proposito: o parse roda na MESMA thread que alimenta o
+  // hls.js. Se ele bloquear, o buffer atrasa e o audio sai de sincronia.
+  say(`legendas: busca ${t1 - t0} ms, parse ${t2 - t1} ms`);
   say(`legendas: ${cues.length} cues de ${url.split("/").pop()?.split("?")[0]}`);
+  if (cueCache.size >= CUE_CACHE_MAX) {
+    // Descarta a mais antiga: o Map preserva a ordem de insercao.
+    const maisAntiga = cueCache.keys().next().value;
+    if (maisAntiga !== undefined) cueCache.delete(maisAntiga);
+  }
+  cueCache.set(url, cues);
   return cues;
 };

@@ -21,6 +21,7 @@ import {
   msToTicks,
   ticksToMs,
   fetchSubtitleCues,
+  hasCachedCues,
 } from '../api/playback';
 import type { PlaybackPlan } from '../api/playback';
 import { say } from '../debug/log';
@@ -83,6 +84,7 @@ export const Player = () => {
   // Espelhado por efeito, NUNCA no corpo do componente: qualquer render
   // reverteria a ref antes de o callback antigo le-la.
   const controlsVisibleRef = useRef(true);
+  const pausedRef = useRef(false);
 
   const openMenu = useCallback(() => {
     menuOpenRef.current = true;
@@ -129,6 +131,24 @@ export const Player = () => {
       throttling.current = false;
     }, CONTROLS_THROTTLE_MS);
   }, [scheduleHide]);
+
+  /**
+   * Alterna pausa.
+   *
+   * Sumiu quando tirei a interpretacao da tecla central do handler - a
+   * remocao era certa para o menu de legendas, mas levou o pause junto e
+   * ninguem percebeu porque o estado `paused` continuou existindo.
+   */
+  const togglePause = useCallback(() => {
+    const handler = handlerRef.current;
+    if (!handler) return;
+    pokeControls();
+    const proximo = !pausedRef.current;
+    pausedRef.current = proximo;
+    setPaused(proximo);
+    if (proximo) handler.pause();
+    else void handler.play();
+  }, [pokeControls]);
 
   // --- saida ------------------------------------------------------------------
   const leave = useCallback(() => {
@@ -234,13 +254,36 @@ export const Player = () => {
       if (track.delivery === 'external' && track.url) {
         // Buscamos e desenhamos nos mesmos - nada vai para o addTextTrack.
         setCues([]);
-        // A primeira busca de uma legenda EMBUTIDA leva de 20 a 45 s: o Jellyfin
-        // extrai com ffmpeg sob demanda. Sem aviso, parece que o clique falhou.
-        setSubtitleLoading(true);
+
+        // Pausa enquanto o servidor prepara a faixa.
+        //
+        // A primeira busca de uma legenda EMBUTIDA leva de 20 a 45 s (medimos 23):
+        // o Jellyfin extrai com ffmpeg sob demanda, o transcode fica para tras e
+        // a reproducao engasga. Parado, o buffer nao esvazia - e o filme volta do
+        // ponto certo, ja com a legenda. Se ja esta em cache nao ha espera, entao
+        // nem pausamos.
+        const instantaneo = hasCachedCues(track.url);
+        const estavaTocando = !pausedRef.current;
+        if (!instantaneo && estavaTocando) {
+          pausedRef.current = true;
+          setPaused(true);
+          handler?.pause();
+        }
+        setSubtitleLoading(!instantaneo);
+
         void fetchSubtitleCues(track.url)
           .then(setCues)
-          .finally(() => setSubtitleLoading(false))
-          .catch(err => say(`legendas: falha ao buscar: ${err?.message ?? err}`));
+          .catch(err => say(`legendas: falha ao buscar: ${err?.message ?? err}`))
+          .finally(() => {
+            setSubtitleLoading(false);
+            // So retoma o que nos mesmos paramos: se o usuario pausou no meio da
+            // espera, respeitamos a escolha dele.
+            if (!instantaneo && estavaTocando && pausedRef.current) {
+              pausedRef.current = false;
+              setPaused(false);
+              void handler?.play();
+            }
+          });
       } else {
         // Legenda de imagem: o servidor precisa queimar no video.
         say(`player: legenda de imagem ${streamIndex}, recarregando`);
@@ -334,6 +377,18 @@ export const Player = () => {
     }
 
     switch (evt.eventType) {
+      // Nomes MEDIDOS no controle fisico deste aparelho, lidos do log de
+      // teclas nao tratadas: o botao central manda `kpenter` (nao `enter`,
+      // nem `select`) e o de reproducao manda `play`. Os demais ficam como
+      // rede de seguranca para outros controles.
+      case 'kpenter':
+      case 'enter':
+      case 'select':
+      case 'play':
+      case 'pause':
+      case 'playPause':
+        togglePause();
+        return;
       case 'back':
         leave();
         return;

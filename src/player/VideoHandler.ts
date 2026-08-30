@@ -176,9 +176,16 @@ export class VideoHandler {
       // Legendas sao nossas (a superficie de CUE do Vega e documentada como lacuna).
       enableWebVTT: false,
       renderTextTracksNatively: false,
-      // Buffers curtos: sao 997 MB de RAM no aparelho inteiro.
-      maxBufferLength: 20,
-      maxMaxBufferLength: 40,
+      // Folga de TEMPO generosa, teto de MEMORIA curto - sao 997 MB no aparelho
+      // inteiro. Quem limita o consumo e maxBufferSize; maxBufferLength so diz
+      // ate quantos segundos adiante vale a pena buscar.
+      //
+      // Estava em 20 s e era pouco: pedir uma legenda embutida faz o servidor
+      // extrair com ffmpeg, o que MEDIMOS levar 23 s. Nesse intervalo o transcode
+      // fica para tras, um buffer de 20 s esvazia e a reproducao engasga - era o
+      // atraso de segundos no audio ao trocar de legenda.
+      maxBufferLength: 60,
+      maxMaxBufferLength: 120,
       maxBufferSize: 20 * 1000 * 1000,
       backBufferLength: 30,
     });
