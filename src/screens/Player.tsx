@@ -85,15 +85,52 @@ export const Player = () => {
   // reverteria a ref antes de o callback antigo le-la.
   const controlsVisibleRef = useRef(true);
   const pausedRef = useRef(false);
+  /**
+   * Quanto o stream atual esta adiantado em relacao ao inicio do filme.
+   *
+   * Quando mandamos `StartTimeTicks`, o Jellyfin gera um transcode que COMECA
+   * naquele ponto: o `currentTime` que o player devolve volta a zero e passa a
+   * ser relativo ao stream, nao ao filme. Sem somar este offset, o reporte de
+   * progresso grava a posicao errada no servidor e a legenda - cujas cues tem
+   * tempo absoluto - fica fora de sincronia pelo tamanho exato do salto.
+   */
+  const streamOffsetRef = useRef(0);
+
+  /**
+   * Abrir o seletor pausa o filme; fechar retoma.
+   *
+   * Escolher uma legenda embutida faz o servidor extrai-la com ffmpeg, o que
+   * medimos levar 23 s. Com o filme rodando, o transcode fica para tras, o
+   * buffer esvazia e o audio sai de sincronia. Parado, nada disso acontece - e
+   * de quebra da tempo de ler a lista sem perder cena.
+   *
+   * `pausadoPeloMenu` existe para nao atropelar o usuario: se ELE ja tinha
+   * pausado antes de abrir, continua pausado ao fechar.
+   */
+  const pausadoPeloMenuRef = useRef(false);
 
   const openMenu = useCallback(() => {
     menuOpenRef.current = true;
     setSubtitleMenu(true);
+    if (!pausedRef.current) {
+      pausadoPeloMenuRef.current = true;
+      pausedRef.current = true;
+      setPaused(true);
+      handlerRef.current?.pause();
+    }
   }, []);
 
-  const closeMenu = useCallback(() => {
+  /** `manterPausado` para quando a legenda escolhida ainda esta carregando. */
+  const closeMenu = useCallback((manterPausado = false) => {
     menuOpenRef.current = false;
     setSubtitleMenu(false);
+    if (manterPausado) return;
+    if (pausadoPeloMenuRef.current) {
+      pausadoPeloMenuRef.current = false;
+      pausedRef.current = false;
+      setPaused(false);
+      void handlerRef.current?.play();
+    }
   }, []);
 
   const handlerRef = useRef<VideoHandler | null>(null);
@@ -197,6 +234,7 @@ export const Player = () => {
         });
         if (cancelledRef.current) return;
         planRef.current = plan;
+        streamOffsetRef.current = ticksToMs(plan.startPositionTicks) / 1000;
 
         const handler = new VideoHandler(plan, {
           onReady: () => !cancelledRef.current && setReady(true),
@@ -218,11 +256,13 @@ export const Player = () => {
             void startPlayback(true);
           },
           onTime: seconds => {
-            positionRef.current = seconds;
-            publishTime(seconds);
+            // Daqui para fora tudo trabalha em tempo de FILME, nao de stream.
+            const absoluto = seconds + streamOffsetRef.current;
+            positionRef.current = absoluto;
+            publishTime(absoluto);
             // A barra de progresso so existe com os controles na tela. Fora
             // disso, atualizar o estado aqui re-renderizava a arvore 4x/s.
-            if (!cancelledRef.current && controlsVisibleRef.current) setPosition(seconds);
+            if (!cancelledRef.current && controlsVisibleRef.current) setPosition(absoluto);
           },
         });
         handlerRef.current = handler;
@@ -238,7 +278,6 @@ export const Player = () => {
   const chooseSubtitle = useCallback(
     (streamIndex: number | null) => {
       const handler = handlerRef.current;
-      closeMenu();
       pokeControls();
       subtitleStreamRef.current = streamIndex;
       setSubtitleStream(streamIndex);
@@ -246,49 +285,46 @@ export const Player = () => {
       if (streamIndex === null) {
         setCues([]);
         setSubtitleLoading(false);
+        closeMenu();
         return;
       }
+
       const track = handler?.listTextTracks().find(t => t.streamIndex === streamIndex);
-      if (!track) return;
+      if (!track) {
+        closeMenu();
+        return;
+      }
 
       if (track.delivery === 'external' && track.url) {
         // Buscamos e desenhamos nos mesmos - nada vai para o addTextTrack.
         setCues([]);
 
-        // Pausa enquanto o servidor prepara a faixa.
-        //
-        // A primeira busca de uma legenda EMBUTIDA leva de 20 a 45 s (medimos 23):
-        // o Jellyfin extrai com ffmpeg sob demanda, o transcode fica para tras e
-        // a reproducao engasga. Parado, o buffer nao esvazia - e o filme volta do
-        // ponto certo, ja com a legenda. Se ja esta em cache nao ha espera, entao
-        // nem pausamos.
+        // O filme ja esta parado desde a abertura do menu. Se a faixa nao esta em
+        // cache, seguramos a pausa ate o servidor terminar de extrair; se esta,
+        // fechar o menu ja retoma.
         const instantaneo = hasCachedCues(track.url);
-        const estavaTocando = !pausedRef.current;
-        if (!instantaneo && estavaTocando) {
-          pausedRef.current = true;
-          setPaused(true);
-          handler?.pause();
-        }
         setSubtitleLoading(!instantaneo);
+        closeMenu(!instantaneo);
 
         void fetchSubtitleCues(track.url)
           .then(setCues)
           .catch(err => say(`legendas: falha ao buscar: ${err?.message ?? err}`))
           .finally(() => {
             setSubtitleLoading(false);
-            // So retoma o que nos mesmos paramos: se o usuario pausou no meio da
-            // espera, respeitamos a escolha dele.
-            if (!instantaneo && estavaTocando && pausedRef.current) {
-              pausedRef.current = false;
-              setPaused(false);
-              void handler?.play();
-            }
+            if (!instantaneo) closeMenu();
           });
-      } else {
-        // Legenda de imagem: o servidor precisa queimar no video.
-        say(`player: legenda de imagem ${streamIndex}, recarregando`);
-        restartWithSubtitleRef.current?.(streamIndex);
+        return;
       }
+
+      // Legenda de imagem (PGS/VobSub): nao existe como faixa de texto, o servidor
+      // precisa queima-la no video. Recarregar ja recomeca tocando, entao soltamos
+      // a pausa do menu em vez de deixar o filme parado.
+      say(`player: legenda de imagem ${streamIndex}, recarregando`);
+      pausadoPeloMenuRef.current = false;
+      pausedRef.current = false;
+      setPaused(false);
+      closeMenu();
+      restartWithSubtitleRef.current?.(streamIndex);
     },
     [closeMenu, pokeControls],
   );
@@ -443,7 +479,10 @@ export const Player = () => {
     surfaceRef.current = null;
   }, []);
 
-  const duration = handlerRef.current?.duration || ticksToMs(planRef.current?.runTimeTicks ?? 0) / 1000;
+  // Com offset, a duracao que o player conhece e so o PEDACO que restou; a barra
+  // de progresso precisa do filme inteiro.
+  const runtime = ticksToMs(planRef.current?.runTimeTicks ?? 0) / 1000;
+  const duration = runtime || handlerRef.current?.duration || 0;
   const progress = duration > 0 ? Math.min(1, position / duration) : 0;
   const title = item.data ? displayLabel(item.data) : '';
 
