@@ -7,7 +7,23 @@ import type { BaseItemDto } from '@jellyfin/sdk/lib/generated-client/models';
 import { Poster, POSTER_BLOCK_HEIGHT } from './Poster';
 import { colors, font, spacing } from '../theme';
 
+// A tela reporta 960 dp de largura, nao 1920: o Vega desenha em escala 2x.
 const SCREEN_WIDTH = Dimensions.get('window').width;
+
+/**
+ * Quanto renderizar alem da janela.
+ *
+ * Estava em uma largura de tela, e isso CORTAVA a linha: com 960 dp e posteres
+ * de 166 dp, o FlashList montava ~8 itens, e o foco nao passa de item que nao
+ * esta montado. Uma temporada de 9 ou 10 episodios aparecia com 8 - o dado
+ * vinha inteiro do servidor, era a lista que parava.
+ *
+ * Virtualizacao e foco de TV se atrapalham; este mesmo arquivo ja precisava de
+ * `removeClippedSubviews={false}` pelo mesmo motivo. As linhas aqui sao curtas
+ * (12 na Home, uma temporada nos episodios), entao renderizar com folga custa
+ * pouco e resolve.
+ */
+const DRAW_DISTANCE = SCREEN_WIDTH * 6;
 
 type Props = {
   title: string;
@@ -49,7 +65,7 @@ export const Row = ({ title, items, onSelect, preferFocus }: Props) => {
           keyExtractor={(item, index) => item.Id ?? `row-${index}`}
           removeClippedSubviews={false}
           showsHorizontalScrollIndicator={false}
-          drawDistance={SCREEN_WIDTH}
+          drawDistance={DRAW_DISTANCE}
         />
       </TVFocusGuideView>
     </View>

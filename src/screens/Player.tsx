@@ -438,6 +438,21 @@ export const Player = () => {
           say('player: nenhuma legenda disponivel neste item');
         }
         return;
+      // Os botoes dedicados do controle mandam `rewind` e `forward` - nomes
+      // MEDIDOS no log de teclas nao tratadas, nao adivinhados. Ate agora so o
+      // direcional andava no tempo, e quem apertava os botoes de avancar e
+      // retroceder nao via nada acontecer.
+      case 'rewind':
+      case 'mediaRewind':
+        pokeControls();
+        handler?.seekBy(-SEEK_STEP_SECONDS);
+        return;
+      case 'forward':
+      case 'fastForward':
+      case 'mediaFastForward':
+        pokeControls();
+        handler?.seekBy(SEEK_STEP_SECONDS);
+        return;
       case 'left':
         pokeControls();
         handler?.seekBy(-SEEK_STEP_SECONDS);

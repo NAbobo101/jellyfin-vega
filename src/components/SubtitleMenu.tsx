@@ -120,7 +120,8 @@ const styles = StyleSheet.create({
     right: spacing.xl,
     bottom: 160,
     zIndex: 6,
-    width: 520,
+    // A tela tem 960 dp (escala 2x), entao 520 tomava mais da metade dela.
+    width: 400,
     backgroundColor: 'rgba(0,0,0,0.92)',
     borderRadius: 8,
     padding: spacing.md,
