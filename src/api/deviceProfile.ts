@@ -110,12 +110,17 @@ export const createDeviceProfile = (options: ProfileOptions = {}): DeviceProfile
     // caminho comprovado. E ha fallback automatico no VideoHandler para o caso
     // de ate o mp4 falhar em algum arquivo.
     DirectPlayProfiles: [
-      {
-        Type: DlnaProfileType.Video,
-        Container: 'mp4,m4v',
-        VideoCodec: videoCodecs,
-        AudioCodec: audioCodecs,
-      },
+      // SEM entrada de video. Nao e omissao: e resultado.
+      //
+      // Direct play aqui significa modo URL nativo (`player.src = url`), e este
+      // aparelho recusa TUDO por esse caminho - 9 tentativas, 9 recusas com
+      // MEDIA_ERR_SRC_NOT_SUPPORTED: mkv, mov e, no ultimo teste, ate um mp4 com
+      // h264+aac, que era o caso mais favoravel possivel. Ele tambem recusa o
+      // master.m3u8 pelo mesmo caminho. O MSE e a unica via que funciona.
+      //
+      // Anunciar mp4 so gastava uma ida ao servidor, um erro no log e um segundo
+      // de espera antes do fallback, em toda reproducao. O fallback continua no
+      // VideoHandler para o caso de um aparelho diferente.
       {
         Type: DlnaProfileType.Audio,
         Container: 'mp3,m4a,aac,flac,ogg,opus,wav,webm,mka',
