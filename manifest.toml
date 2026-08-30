@@ -1,0 +1,142 @@
+schema-version = 1
+
+[package]
+title = "Jellyfin"
+version = "0.1.0"
+id = "com.jmiguel.jellyfin"
+
+[os.version]
+min = "1.2"
+target = "1.2"
+
+[components]
+[[components.interactive]]
+id = "com.jmiguel.jellyfin.main"
+runtime-module = "/com.amazon.kepler.runtime.react_native_kepler_4@IReactNativeKepler_0"
+launch-type = "singleton"
+# A categoria kepler.media e exigida para o bloco [extras] de media controls:
+# sem ela o vpt recusa o manifesto. O componente tem de ser o principal.
+categories = ["com.amazon.category.main", "com.amazon.category.kepler.media"]
+
+[wants]
+# Rede. Sem isto o app nem conecta ao net_manager e todo fetch falha.
+[[wants.service]]
+id = "com.amazon.network.service"
+
+# Eventos do controle remoto (D-pad).
+[[wants.service]]
+id = "com.amazon.inputd.service"
+
+# Teclado na tela. Sem isto o TextInput ganha foco mas nenhum teclado aparece.
+[[wants.service]]
+id = "com.amazon.inputmethod.service"
+
+# --- Midia -------------------------------------------------------------------
+# MediaPlayer / MediaTransform
+[[wants.service]]
+id = "com.amazon.media.server"
+
+[[wants.service]]
+id = "com.amazon.mediametrics.service"
+
+# MediaControls (sessao de reproducao do sistema)
+[[wants.service]]
+id = "com.amazon.media.playersession.service"
+
+[[wants.service]]
+id = "com.amazon.mediabuffer.service"
+
+[[wants.service]]
+id = "com.amazon.mediatransform.service"
+
+# Necessario para reproducao de audio e video
+[[wants.service]]
+id = "com.amazon.gipc.uuid.*"
+
+[[wants.service]]
+id = "com.amazon.audio.stream"
+
+[[wants.service]]
+id = "com.amazon.audio.control"
+
+[[wants.service]]
+id = "com.amazon.audio.system"
+
+# Preferencias de acessibilidade (estilo de legenda)
+[[wants.privilege]]
+id = "com.amazon.devconf.privilege.accessibility"
+
+[needs]
+[[needs.privilege]]
+id = "com.amazon.network.privilege.net-info"
+
+[[needs.privilege]]
+id = "com.amazon.media.secureplayback"
+
+[[needs.module]]
+id = "/com.amazon.vega.os@IVega_1_2"
+
+# Sem DRM: o Jellyfin nao usa Widevine/PlayReady. Os tres itens que o sample da
+# Amazon marca como exclusivos de DRM ficam de fora de proposito, porque
+# `needs.privilege` restringe em quais aparelhos o app pode ser instalado:
+#   com.amazon.drm.key / com.amazon.drm.crypto / privilege.security.file-sharing
+
+[[needs.module]]
+id = "/com.amazon.kepler.kepler_media_controls_1@IKeplerMediaControls_0"
+
+[[needs.module]]
+id = "/com.amazon.kepler.keplermediadescriptor_1@IKeplermediadescriptor_1"
+
+[[needs.module]]
+id = "/com.amazon.kepler.gesture_handler_4@IGestureHandler_0"
+
+[[needs.module]]
+id = "/com.amazon.kepler.keplerscript_4@IKeplerScript_0"
+
+[[needs.module]]
+id = "/com.amazon.kepler.safe_area_context_8@ISafeAreaContext_0"
+
+[[needs.module]]
+id = "/com.amazon.kepler.screens_3@IScreens_0"
+
+[[needs.module]]
+id = "/com.amazon.kepler.w3cmedia_2@IW3cmedia_3"
+
+[[needs.module]]
+id = "/com.amazon.kepler.navigation__core_8@INavigation__Core_0"
+
+[[needs.module]]
+id = "/com.amazon.kepler.navigation__elements_8@INavigation__Elements_0"
+
+[[needs.module]]
+id = "/com.amazon.kepler.navigation__native_8@INavigation__Native_0"
+
+[[needs.module]]
+id = "/com.amazon.kepler.navigation__routers_8@INavigation__Routers_0"
+
+[[needs.module]]
+id = "/com.amazon.kepler.navigation__stack_8@INavigation__Stack_0"
+
+[[needs.module]]
+id = "/com.amazon.kepler.async_storage__async_storage_2@IAsyncStorage__AsyncStorage_1"
+
+# ------------------------------------------------------------------------------
+# Vega Media Controls
+# ------------------------------------------------------------------------------
+# Registra o app como aplicacao de reproducao de midia perante o sistema.
+#
+# Faltava. Declaravamos o `needs.module` do kepler_media_controls, mas nunca a
+# interface - e o sample da Amazon declara. A suspeita e que o sistema so conceda
+# FOCO DE AUDIO a quem se registra assim, o que explicaria o sintoma medido:
+# vídeo na tela, os dois SourceBuffers cheios e avancando, e silencio absoluto,
+# sem um unico erro de audio no log nativo.
+[[extras]]
+key = "interface.provider"
+component-id = "com.jmiguel.jellyfin.main"
+
+[extras.value.application]
+[[extras.value.application.interface]]
+interface_name = "com.amazon.kepler.media.IMediaPlaybackServer"
+command_options = ["SkipForward", "SkipBackward"]
+attribute_options = ["AudioAdvanceMuted"]
+features = ["AdvancedSeek", "AudioTracks", "TextTracks"]

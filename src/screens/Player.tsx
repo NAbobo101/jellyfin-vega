@@ -1,0 +1,504 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import {
+  KeplerVideoSurfaceView,
+} from '@amazon-devices/react-native-w3cmedia';
+import {
+  TVFocusGuideView,
+  useKeplerAppStateManager,
+  useTVEventHandler,
+  type HWEvent,
+} from '@amazon-devices/react-native-kepler';
+import { useNavigation, useRoute } from '@amazon-devices/react-navigation__native';
+import { useQuery } from '@tanstack/react-query';
+
+import { fetchItem, displayLabel } from '../api/library';
+import {
+  planPlayback,
+  reportProgress,
+  reportStart,
+  reportStopped,
+  msToTicks,
+  ticksToMs,
+  fetchSubtitleCues,
+} from '../api/playback';
+import type { PlaybackPlan } from '../api/playback';
+import { say } from '../debug/log';
+import type { Nav, ScreenRoute } from '../navigation';
+import { Focusable } from '../components/Focusable';
+import { VideoHandler } from '../player/VideoHandler';
+import { SubtitleOverlay } from '../player/SubtitleOverlay';
+import { publishTime } from '../player/timeBus';
+import type { Cue } from '../player/subtitles';
+import { useSession } from '../store/session';
+import { colors, font, spacing } from '../theme';
+
+/** Atraso antes do goBack: da tempo do decoder nativo soltar de verdade. */
+const BACK_DELAY_MS = 700;
+/** Controles somem apos este tempo sem atividade. */
+const CONTROLS_TIMEOUT_MS = 5000;
+/** Reinicio do timer dos controles e throttled, senao o repeat do D-pad martela. */
+const CONTROLS_THROTTLE_MS = 3000;
+const PROGRESS_REPORT_MS = 10_000;
+const SEEK_STEP_SECONDS = 10;
+const EVENT_KEY_DOWN = 0;
+
+const formatTime = (seconds: number) => {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const mm = h > 0 ? String(m).padStart(2, '0') : String(m);
+  return `${h > 0 ? `${h}:` : ''}${mm}:${String(s).padStart(2, '0')}`;
+};
+
+export const Player = () => {
+  const navigation = useNavigation<Nav>();
+  const { params } = useRoute<ScreenRoute<'Player'>>();
+  const userId = useSession(s => s.userId)!;
+  const { width, height } = useWindowDimensions();
+
+  const [ready, setReady] = useState(false);
+  const [buffering, setBuffering] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [position, setPosition] = useState(0);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [subtitleMenu, setSubtitleMenu] = useState(false);
+  const [subtitleStream, setSubtitleStream] = useState<number | null>(null);
+  const [cues, setCues] = useState<Cue[]>([]);
+
+  // O useTVEventHandler do Kepler registra a callback uma vez e o closure nao ve
+  // as atualizacoes de estado, entao o menu vive em refs.
+  //
+  // As refs sao atualizadas SOMENTE aqui, nunca com `ref.current = state` no
+  // corpo do componente: um render disparado por outra coisa (o timer dos
+  // controles, por exemplo) reverteria a ref para o estado antigo, e o cursor
+  // voltava para zero entre a seta e o OK.
+  const menuOpenRef = useRef(false);
+  const subtitleStreamRef = useRef<number | null>(null);
+  // Espelhado por efeito, NUNCA no corpo do componente: qualquer render
+  // reverteria a ref antes de o callback antigo le-la.
+  const controlsVisibleRef = useRef(true);
+
+  const openMenu = useCallback(() => {
+    menuOpenRef.current = true;
+    setSubtitleMenu(true);
+  }, []);
+
+  const closeMenu = useCallback(() => {
+    menuOpenRef.current = false;
+    setSubtitleMenu(false);
+  }, []);
+
+  const handlerRef = useRef<VideoHandler | null>(null);
+  const planRef = useRef<PlaybackPlan | null>(null);
+  const positionRef = useRef(0);
+  const surfaceRef = useRef<string | null>(null);
+  const leavingRef = useRef(false);
+
+  const item = useQuery({
+    queryKey: ['item', params.id],
+    queryFn: () => fetchItem(params.id, userId),
+  });
+  const itemRef = useRef(item.data);
+  itemRef.current = item.data;
+
+  // O nativo dispara onSurfaceViewCreated mais de uma vez; sem guarda o play()
+  // sai duas vezes e o aparelho abre dois pipelines de decodificacao.
+  const startedRef = useRef(false);
+
+  // --- controles: mostrar/ocultar por atividade -------------------------------
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const throttling = useRef(false);
+
+  const scheduleHide = useCallback(() => {
+    if (hideTimer.current) clearTimeout(hideTimer.current);
+    hideTimer.current = setTimeout(() => setControlsVisible(false), CONTROLS_TIMEOUT_MS);
+  }, []);
+
+  const pokeControls = useCallback(() => {
+    setControlsVisible(true);
+    if (throttling.current) return;
+    throttling.current = true;
+    scheduleHide();
+    setTimeout(() => {
+      throttling.current = false;
+    }, CONTROLS_THROTTLE_MS);
+  }, [scheduleHide]);
+
+  // --- saida ------------------------------------------------------------------
+  const leave = useCallback(() => {
+    if (leavingRef.current) return true;
+    leavingRef.current = true;
+
+    const handler = handlerRef.current;
+    const plan = planRef.current;
+    const positionMs = positionRef.current * 1000;
+
+    if (handler && plan) {
+      void reportStopped({ itemId: params.id, plan, positionMs }).catch(() => {});
+    }
+    handler?.destroy();
+    handlerRef.current = null;
+
+    // O decoder precisa de um instante para soltar; sair na hora deixa a proxima
+    // reproducao com tela preta e so audio.
+    setTimeout(() => navigation.goBack(), BACK_DELAY_MS);
+    return true;
+  }, [navigation, params.id]);
+
+  // --- montagem ---------------------------------------------------------------
+  const cancelledRef = useRef(false);
+
+  useEffect(() => {
+    controlsVisibleRef.current = controlsVisible;
+  }, [controlsVisible]);
+  const triedTranscodeRef = useRef(false);
+
+  const startPlayback = useCallback(
+    async (forceTranscode: boolean, subtitleStreamIndex?: number, resumeAtSeconds?: number) => {
+      try {
+        const startTicks =
+          resumeAtSeconds != null
+            ? msToTicks(resumeAtSeconds * 1000)
+            : params.resume
+              ? (itemRef.current?.UserData?.PlaybackPositionTicks ?? 0)
+              : 0;
+        const plan = await planPlayback({
+          itemId: params.id,
+          userId,
+          startPositionTicks: startTicks,
+          forceTranscode,
+          subtitleStreamIndex,
+        });
+        if (cancelledRef.current) return;
+        planRef.current = plan;
+
+        const handler = new VideoHandler(plan, {
+          onReady: () => !cancelledRef.current && setReady(true),
+          onBuffering: value => !cancelledRef.current && setBuffering(value),
+          onEnded: () => leave(),
+          onError: message => !cancelledRef.current && setError(message),
+          onSourceUnsupported: () => {
+            // Uma tentativa so: se o transcode tambem falhar, e erro de verdade.
+            if (cancelledRef.current || triedTranscodeRef.current) {
+              setError('O aparelho recusou este arquivo, mesmo transcodificado.');
+              return;
+            }
+            triedTranscodeRef.current = true;
+            handlerRef.current?.destroy();
+            handlerRef.current = null;
+            startedRef.current = false;
+            setReady(false);
+            setBuffering(true);
+            void startPlayback(true);
+          },
+          onTime: seconds => {
+            positionRef.current = seconds;
+            publishTime(seconds);
+            // A barra de progresso so existe com os controles na tela. Fora
+            // disso, atualizar o estado aqui re-renderizava a arvore 4x/s.
+            if (!cancelledRef.current && controlsVisibleRef.current) setPosition(seconds);
+          },
+        });
+        handlerRef.current = handler;
+        await handler.start();
+      } catch (err: any) {
+        if (!cancelledRef.current) setError(String(err?.message ?? err));
+        say(`player: falha ao preparar: ${err?.message ?? err}`);
+      }
+    },
+    [params.id, params.resume, userId, leave],
+  );
+
+  const chooseSubtitle = useCallback(
+    (streamIndex: number | null) => {
+      const handler = handlerRef.current;
+      closeMenu();
+      pokeControls();
+      subtitleStreamRef.current = streamIndex;
+      setSubtitleStream(streamIndex);
+
+      if (streamIndex === null) {
+        setCues([]);
+        return;
+      }
+      const track = handler?.listTextTracks().find(t => t.streamIndex === streamIndex);
+      if (!track) return;
+
+      if (track.delivery === 'external' && track.url) {
+        // Buscamos e desenhamos nos mesmos - nada vai para o addTextTrack.
+        setCues([]);
+        void fetchSubtitleCues(track.url)
+          .then(setCues)
+          .catch(err => say(`legendas: falha ao buscar: ${err?.message ?? err}`));
+      } else {
+        // Legenda de imagem: o servidor precisa queimar no video.
+        say(`player: legenda de imagem ${streamIndex}, recarregando`);
+        restartWithSubtitleRef.current?.(streamIndex);
+      }
+    },
+    [closeMenu, pokeControls],
+  );
+
+  // Legenda de imagem exige um novo PlaybackInfo: o servidor queima a faixa no
+  // video. Recomeca do ponto onde estava.
+  const restartWithSubtitleRef = useRef<((streamIndex: number) => void) | null>(null);
+  const restartWithSubtitle = useCallback(
+    (streamIndex: number) => {
+      const at = positionRef.current;
+      handlerRef.current?.destroy();
+      handlerRef.current = null;
+      startedRef.current = false;
+      setReady(false);
+      setBuffering(true);
+      void startPlayback(true, streamIndex, at);
+    },
+    [startPlayback],
+  );
+  restartWithSubtitleRef.current = restartWithSubtitle;
+
+  useEffect(() => {
+    cancelledRef.current = false;
+    void startPlayback(false);
+
+    return () => {
+      cancelledRef.current = true;
+      if (hideTimer.current) clearTimeout(hideTimer.current);
+      handlerRef.current?.destroy();
+      handlerRef.current = null;
+    };
+    // Roda uma vez por item.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.id]);
+
+  // Reporte de progresso. O playSessionId vai junto - e por ele que o servidor
+  // encerra o transcode.
+  useEffect(() => {
+    if (!ready) return;
+    const plan = planRef.current;
+    if (!plan) return;
+
+    void reportStart({ itemId: params.id, plan, positionMs: positionRef.current * 1000 }).catch(
+      () => {},
+    );
+    const timer = setInterval(() => {
+      const paused = handlerRef.current?.paused ?? false;
+      // Loga a posicao junto: e a prova barata de que a reproducao avanca de
+      // verdade, e nao so de que o timer esta correndo.
+      say(`player: pos=${positionRef.current.toFixed(1)}s paused=${paused}`);
+      void reportProgress({
+        itemId: params.id,
+        plan,
+        positionMs: positionRef.current * 1000,
+        paused,
+      }).catch(() => {});
+    }, PROGRESS_REPORT_MS);
+
+    return () => clearInterval(timer);
+  }, [ready, params.id]);
+
+  // Ir para background destroi o player e sai da tela. E a politica da propria
+  // Amazon: retomar uma sessao de decoder num aparelho de 1 GB e onde moram os
+  // bugs de tela preta.
+  const appState = useKeplerAppStateManager();
+  useEffect(() => {
+    const subscription = appState.addAppStateListener?.('change', (next: any) => {
+      if (String(next) === 'background') leave();
+    });
+    return () => subscription?.remove?.();
+  }, [appState, leave]);
+
+  // --- teclas -----------------------------------------------------------------
+  useTVEventHandler((evt: HWEvent) => {
+    if (!evt || evt.eventKeyAction !== EVENT_KEY_DOWN) return;
+    const handler = handlerRef.current;
+
+    // Com o menu aberto, so o Voltar interessa aqui: a navegacao e a selecao
+    // ficam por conta dos botoes focaveis, que usam o mesmo caminho nativo do
+    // resto do app. Tentar interpretar a tecla central aqui foi um erro - o
+    // controle fisico gera um eventType diferente do injetado por software, e o
+    // menu abria mas nao selecionava.
+    if (menuOpenRef.current) {
+      if (evt.eventType === 'back') closeMenu();
+      return;
+    }
+
+    switch (evt.eventType) {
+      case 'back':
+        leave();
+        return;
+      case 'up':
+        // Abre o menu de legendas apenas se houver faixas. O foco inicial vem do
+        // hasTVPreferredFocus na faixa ativa.
+        if ((handler?.listTextTracks().length ?? 0) > 0) {
+          openMenu();
+          setControlsVisible(true);
+        } else {
+          say('player: nenhuma legenda disponivel neste item');
+        }
+        return;
+      case 'left':
+        pokeControls();
+        handler?.seekBy(-SEEK_STEP_SECONDS);
+        return;
+      case 'right':
+        pokeControls();
+        handler?.seekBy(SEEK_STEP_SECONDS);
+        return;
+      default:
+        // Descobrir nomes de tecla que ainda nao conhecemos (o controle fisico
+        // difere do inputd-cli).
+        say(`player: tecla nao tratada '${String(evt.eventType)}'`);
+        pokeControls();
+    }
+  });
+
+  useEffect(() => {
+    scheduleHide();
+  }, [scheduleHide]);
+
+  // --- surface ----------------------------------------------------------------
+  const onSurfaceCreated = useCallback((handle: string) => {
+    surfaceRef.current = handle;
+    const handler = handlerRef.current;
+    if (!handler) return;
+    handler.attachSurface(handle);
+    if (startedRef.current) return;
+    startedRef.current = true;
+
+    // O play() so pode sair daqui: antes da surface existir nao ha onde desenhar.
+    handler.play().catch((err: any) => {
+      say(`player: play falhou: ${err?.message ?? err}`);
+      setError(String(err?.message ?? err));
+    });
+  }, []);
+
+  const onSurfaceDestroyed = useCallback((handle: string) => {
+    handlerRef.current?.detachSurface(handle);
+    surfaceRef.current = null;
+  }, []);
+
+  const duration = handlerRef.current?.duration || ticksToMs(planRef.current?.runTimeTicks ?? 0) / 1000;
+  const progress = duration > 0 ? Math.min(1, position / duration) : 0;
+  const title = item.data ? displayLabel(item.data) : '';
+
+  if (error) {
+    return (
+      <View style={styles.screen}>
+        <Text style={styles.errorTitle}>Nao foi possivel reproduzir</Text>
+        <Text style={styles.errorBody}>{error}</Text>
+        <Text style={styles.hint}>Pressione Voltar.</Text>
+      </View>
+    );
+  }
+
+  return (
+    <View style={[styles.screen, { width, height }]}>
+      {ready ? (
+        <>
+          <KeplerVideoSurfaceView
+            style={styles.surface}
+            onSurfaceViewCreated={onSurfaceCreated}
+            onSurfaceViewDestroyed={onSurfaceDestroyed}
+          />
+          <SubtitleOverlay cues={cues} />
+        </>
+      ) : null}
+
+      {buffering ? (
+        <View style={styles.buffering}>
+          <ActivityIndicator size="large" color={colors.text} />
+        </View>
+      ) : null}
+
+      {controlsVisible ? (
+        <View style={styles.controls}>
+          <Text style={styles.title} numberOfLines={1}>
+            {title}
+          </Text>
+          <View style={styles.track}>
+            <View style={[styles.trackFill, { width: `${progress * 100}%` }]} />
+          </View>
+          <View style={styles.timeRow}>
+            <Text style={styles.time}>{formatTime(position)}</Text>
+            <Text style={styles.time}>{formatTime(duration)}</Text>
+          </View>
+          <Text style={styles.hint}>
+            {paused ? 'Pausado' : 'Reproduzindo'} · OK pausa · ← → 10s · ↑ legendas · Voltar sai
+          </Text>
+        </View>
+      ) : null}
+
+      {subtitleMenu ? (
+        <View style={styles.menu}>
+          <Text style={styles.menuTitle}>Legendas</Text>
+          <TVFocusGuideView autoFocus trapFocusUp trapFocusDown>
+            <Focusable
+              label={subtitleStream === null ? '● Desligada' : 'Desligada'}
+              hasTVPreferredFocus={subtitleStream === null}
+              variant="ghost"
+              onPress={() => chooseSubtitle(null)}
+              style={styles.menuItem}
+            />
+            {(handlerRef.current?.listTextTracks() ?? []).map(track => (
+              <Focusable
+                key={track.streamIndex}
+                label={`${track.streamIndex === subtitleStream ? '● ' : ''}${track.label}`}
+                hasTVPreferredFocus={track.streamIndex === subtitleStream}
+                variant="ghost"
+                onPress={() => chooseSubtitle(track.streamIndex)}
+                style={styles.menuItem}
+              />
+            ))}
+          </TVFocusGuideView>
+        </View>
+      ) : null}
+
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: '#000000' },
+  // A surface fica no fundo; legendas e controles por cima.
+  surface: { ...StyleSheet.absoluteFillObject, zIndex: 0 },
+  buffering: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', zIndex: 5 },
+  controls: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 5,
+    paddingHorizontal: spacing.xl,
+    paddingVertical: spacing.lg,
+    backgroundColor: 'rgba(0,0,0,0.72)',
+  },
+  title: { color: colors.text, fontSize: font.heading, fontWeight: '600', marginBottom: spacing.sm },
+  track: { height: 6, backgroundColor: 'rgba(255,255,255,0.25)', borderRadius: 3, overflow: 'hidden' },
+  trackFill: { height: 6, backgroundColor: colors.text },
+  timeRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: spacing.xs },
+  time: { color: colors.textDim, fontSize: font.small },
+  hint: { color: colors.textDim, fontSize: font.small, marginTop: spacing.sm },
+  menu: {
+    position: 'absolute',
+    right: spacing.xl,
+    bottom: 160,
+    zIndex: 6,
+    maxWidth: 480,
+    backgroundColor: 'rgba(0,0,0,0.9)',
+    borderRadius: 8,
+    padding: spacing.md,
+  },
+  menuTitle: {
+    color: colors.text,
+    fontSize: font.body,
+    fontWeight: '600',
+    marginBottom: spacing.sm,
+  },
+  menuItem: { alignItems: 'flex-start', marginBottom: 2 },
+  errorTitle: { color: colors.danger, fontSize: font.heading, fontWeight: '600', padding: spacing.xl },
+  errorBody: { color: colors.text, fontSize: font.body, paddingHorizontal: spacing.xl },
+});
