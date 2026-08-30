@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
-import { say } from '../debug/log';
 import { cueAt, type Cue } from './subtitles';
 import { subscribeTime } from './timeBus';
 
@@ -29,7 +28,6 @@ export const SubtitleOverlay = ({ cues }: { cues: Cue[] }) => {
       if (proximo !== atual) {
         atual = proximo;
         setText(proximo);
-        say(`legenda: ${proximo === null ? '(vazio)' : JSON.stringify(proximo.slice(0, 40))} em ${seconds.toFixed(1)}s`);
       }
     });
   }, [cues]);

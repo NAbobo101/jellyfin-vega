@@ -15,6 +15,8 @@ type Props = {
   label: string;
   onPress: () => void;
   hasTVPreferredFocus?: boolean;
+  /** Avisa o pai. Usado pela lista de legendas para rolar acompanhando o foco. */
+  onFocus?: () => void;
   disabled?: boolean;
   variant?: 'primary' | 'ghost';
   style?: StyleProp<ViewStyle>;
@@ -32,6 +34,7 @@ export const Focusable = ({
   label,
   onPress,
   hasTVPreferredFocus,
+  onFocus,
   disabled,
   variant = 'primary',
   style,
@@ -41,8 +44,11 @@ export const Focusable = ({
   const handle = useRef<{ cancel: () => void } | null>(null);
 
   const handleFocus = useCallback(() => {
+    // O aviso ao pai sai na hora, fora do InteractionManager: a rolagem precisa
+    // acompanhar o direcional, e nao esperar a animacao assentar.
+    onFocus?.();
     handle.current = InteractionManager.runAfterInteractions(() => setFocused(true));
-  }, []);
+  }, [onFocus]);
 
   const handleBlur = useCallback(() => {
     handle.current?.cancel();

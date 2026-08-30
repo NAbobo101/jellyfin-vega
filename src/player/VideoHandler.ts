@@ -252,8 +252,7 @@ export class VideoHandler {
   private onLoadedMetadata = () => {
     say('player: loadedmetadata');
     this.clearNativeHlsWatchdog();
-    const faixasAudioPlayer = (this.player as any)?.audioTracks?.length ?? -1;
-    say(`player: faixas de audio no player=${faixasAudioPlayer}`);
+    this.logAudioTracks();
     this.callbacks.onReady();
   };
 
@@ -336,6 +335,33 @@ export class VideoHandler {
     this.callbacks.onError(`${categoria}: ${message}`);
   };
 
+  /**
+   * Liga a faixa de audio.
+   *
+   * So REGISTRA o estado, de proposito. Cheguei a suspeitar que a faixa nascesse
+   * desabilitada (o `enabled` tem setter que vai ao nativo, como o `mode` da
+   * legenda), mas o audio voltou com os buffers separados de TS - entao nao ha
+   * motivo para mexer no que ja funciona. O log fica porque a lista de faixas de
+   * audio sera a base da futura selecao de idioma.
+   */
+  private logAudioTracks() {
+    const faixas: any = (this.player as any)?.audioTracks;
+    const total = faixas?.length ?? 0;
+    if (total === 0) {
+      say('player: nenhuma faixa de audio na lista');
+      return;
+    }
+
+    for (let i = 0; i < total; i += 1) {
+      const faixa = typeof faixas.item === 'function' ? faixas.item(i) : faixas[i];
+      if (!faixa) continue;
+      say(
+        `player: audio[${i}] id=${faixa.id ?? "?"} lang=${faixa.language ?? "?"} ` +
+          `enabled=${faixa.enabled}`,
+      );
+    }
+  }
+
   private attachListeners(player: VideoPlayer) {
     player.addEventListener('loadedmetadata', this.onLoadedMetadata);
     player.addEventListener('timeupdate', this.onTimeUpdate);
@@ -369,46 +395,6 @@ export class VideoHandler {
     return this.plan.subtitles;
   }
 
-  /**
-   * Liga a faixa de texto com o `streamIndex` dado; `null` desliga todas.
-   * Anexa a faixa se ainda nao estiver no player.
-   */
-  selectTextTrack(streamIndex: number | null) {
-    const list: any = (this.player as any)?.textTracks;
-    if (!list) {
-      say('player: textTracks indisponivel');
-      return;
-    }
-
-    // A faixa e identificada pelo OBJETO devolvido no addTextTrack, e nao pela
-    // posicao na lista: nada garante que a ordem de textTracks seja a ordem em
-    // que anexamos.
-    const chosen = streamIndex === null ? null : this.tracks.get(streamIndex) ?? null;
-    if (streamIndex !== null && !chosen) {
-      say(`player: legenda ${streamIndex} nao esta anexada`);
-      return;
-    }
-
-    const total = typeof list.length === 'number' ? list.length : 0;
-    for (let i = 0; i < total; i += 1) {
-      const track = typeof list.item === 'function' ? list.item(i) : list[i];
-      if (!track) continue;
-      track.mode = track === chosen ? 'showing' : 'hidden';
-    }
-    say(
-      `player: legenda ${streamIndex === null ? 'desligada' : `stream ${streamIndex}`} (faixas=${total})`,
-    );
-
-    // Quantas cues o nativo extraiu do arquivo. E o que separa "faixa nunca
-    // registrada" de "registrada mas o arquivo nao foi lido" de "lido mas nada
-    // desenhado" - as tres hipoteses dao exatamente o mesmo sintoma na tela.
-    if (chosen) {
-      setTimeout(() => {
-        say(`player: legenda ${streamIndex} · mode=${chosen.mode} cues=${chosen.cues?.length ?? 'null'}`);
-      }, 1500);
-    }
-  }
-
   // --- controles --------------------------------------------------------------
 
   attachSurface(handle: string) {
@@ -417,14 +403,6 @@ export class VideoHandler {
 
   detachSurface(handle = '') {
     this.player?.clearSurfaceHandle(handle);
-  }
-
-  attachCaptions(handle: string) {
-    this.player?.setCaptionViewHandle(handle);
-  }
-
-  detachCaptions(handle = '') {
-    this.player?.clearCaptionViewHandle(handle);
   }
 
   async play() {
@@ -475,9 +453,6 @@ export class VideoHandler {
    * listeners e so entao deinitializeSync, que e quem libera o decoder nativo.
    */
   destroy(): void {
-    // Antes do early return: as faixas sao do player que esta indo embora, e
-    // start() chama destroy() antes de criar o proximo.
-    this.tracks.clear();
     this.clearNativeHlsWatchdog();
     this.disposed = true;
     const player = this.player;

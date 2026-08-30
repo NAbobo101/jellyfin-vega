@@ -26,6 +26,7 @@ import type { PlaybackPlan } from '../api/playback';
 import { say } from '../debug/log';
 import type { Nav, ScreenRoute } from '../navigation';
 import { Focusable } from '../components/Focusable';
+import { SubtitleMenu } from '../components/SubtitleMenu';
 import { VideoHandler } from '../player/VideoHandler';
 import { SubtitleOverlay } from '../player/SubtitleOverlay';
 import { publishTime } from '../player/timeBus';
@@ -68,6 +69,7 @@ export const Player = () => {
   const [subtitleMenu, setSubtitleMenu] = useState(false);
   const [subtitleStream, setSubtitleStream] = useState<number | null>(null);
   const [cues, setCues] = useState<Cue[]>([]);
+  const [subtitleLoading, setSubtitleLoading] = useState(false);
 
   // O useTVEventHandler do Kepler registra a callback uma vez e o closure nao ve
   // as atualizacoes de estado, entao o menu vive em refs.
@@ -223,6 +225,7 @@ export const Player = () => {
 
       if (streamIndex === null) {
         setCues([]);
+        setSubtitleLoading(false);
         return;
       }
       const track = handler?.listTextTracks().find(t => t.streamIndex === streamIndex);
@@ -231,8 +234,12 @@ export const Player = () => {
       if (track.delivery === 'external' && track.url) {
         // Buscamos e desenhamos nos mesmos - nada vai para o addTextTrack.
         setCues([]);
+        // A primeira busca de uma legenda EMBUTIDA leva de 20 a 45 s: o Jellyfin
+        // extrai com ffmpeg sob demanda. Sem aviso, parece que o clique falhou.
+        setSubtitleLoading(true);
         void fetchSubtitleCues(track.url)
           .then(setCues)
+          .finally(() => setSubtitleLoading(false))
           .catch(err => say(`legendas: falha ao buscar: ${err?.message ?? err}`));
       } else {
         // Legenda de imagem: o servidor precisa queimar no video.
@@ -405,6 +412,11 @@ export const Player = () => {
             onSurfaceViewDestroyed={onSurfaceDestroyed}
           />
           <SubtitleOverlay cues={cues} />
+          {subtitleLoading ? (
+            <View style={styles.subtitleLoading}>
+              <Text style={styles.subtitleLoadingText}>Carregando legenda…</Text>
+            </View>
+          ) : null}
         </>
       ) : null}
 
@@ -433,28 +445,11 @@ export const Player = () => {
       ) : null}
 
       {subtitleMenu ? (
-        <View style={styles.menu}>
-          <Text style={styles.menuTitle}>Legendas</Text>
-          <TVFocusGuideView autoFocus trapFocusUp trapFocusDown>
-            <Focusable
-              label={subtitleStream === null ? '● Desligada' : 'Desligada'}
-              hasTVPreferredFocus={subtitleStream === null}
-              variant="ghost"
-              onPress={() => chooseSubtitle(null)}
-              style={styles.menuItem}
-            />
-            {(handlerRef.current?.listTextTracks() ?? []).map(track => (
-              <Focusable
-                key={track.streamIndex}
-                label={`${track.streamIndex === subtitleStream ? '● ' : ''}${track.label}`}
-                hasTVPreferredFocus={track.streamIndex === subtitleStream}
-                variant="ghost"
-                onPress={() => chooseSubtitle(track.streamIndex)}
-                style={styles.menuItem}
-              />
-            ))}
-          </TVFocusGuideView>
-        </View>
+        <SubtitleMenu
+          tracks={handlerRef.current?.listTextTracks() ?? []}
+          current={subtitleStream}
+          onSelect={chooseSubtitle}
+        />
       ) : null}
 
     </View>
@@ -482,6 +477,23 @@ const styles = StyleSheet.create({
   timeRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: spacing.xs },
   time: { color: colors.textDim, fontSize: font.small },
   hint: { color: colors.textDim, fontSize: font.small, marginTop: spacing.sm },
+  subtitleLoading: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 90,
+    alignItems: 'center',
+    zIndex: 3,
+  },
+  subtitleLoadingText: {
+    color: colors.textDim,
+    fontSize: font.small,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 4,
+    borderRadius: 4,
+    overflow: 'hidden',
+  },
   menu: {
     position: 'absolute',
     right: spacing.xl,

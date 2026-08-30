@@ -301,8 +301,5 @@ export const fetchSubtitleCues = async (url: string): Promise<Cue[]> => {
   });
   const cues = parseSubtitles(typeof data === 'string' ? data : String(data));
   say(`legendas: ${cues.length} cues de ${url.split("/").pop()?.split("?")[0]}`);
-  if (cues.length > 0) {
-    say(`legendas: primeira em ${cues[0].start.toFixed(1)}s, ultima em ${cues[cues.length - 1].start.toFixed(1)}s`);
-  }
   return cues;
 };

@@ -15,7 +15,7 @@ const DEVICE_NAME = 'Fire TV Stick HD';
 const REQUEST_TIMEOUT_MS = 15_000;
 
 /** Log de cada requisicao no coletor. Util no desenvolvimento, custa uma ida a rede por chamada. */
-const LOG_HTTP = true;
+const LOG_HTTP = false;
 
 let jellyfin: Jellyfin | null = null;
 let api: Api | null = null;
