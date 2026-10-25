@@ -23,15 +23,21 @@ import { colors, font, spacing } from '../theme';
 const VISIBLE_ROWS = 4;
 const ROW_HEIGHT = 46;
 
-type Entry = { key: string; label: string; value: number | null };
+type Entry = { key: string; label: string; value: number | null | 'reload' };
 
 type Props = {
   tracks: SubtitleTrack[];
   current: number | null;
   onSelect: (streamIndex: number | null) => void;
+  /**
+   * Relista as faixas do item. No catalogo sob demanda a legenda real pode
+   * chegar depois do inicio do filme.
+   */
+  onReload?: () => void;
+  reloading?: boolean;
 };
 
-export const SubtitleMenu = ({ tracks, current, onSelect }: Props) => {
+export const SubtitleMenu = ({ tracks, current, onSelect, onReload, reloading }: Props) => {
   const entries = useMemo<Entry[]>(
     () => [
       { key: 'off', label: 'Desligada', value: null },
@@ -40,8 +46,11 @@ export const SubtitleMenu = ({ tracks, current, onSelect }: Props) => {
         label: t.label,
         value: t.streamIndex,
       })),
+      ...(onReload
+        ? [{ key: 'reload', label: reloading ? 'Recarregando…' : 'Recarregar legendas', value: 'reload' as const }]
+        : []),
     ],
-    [tracks],
+    [tracks, onReload, reloading],
   );
 
   const inicial = Math.max(
@@ -106,12 +115,19 @@ export const SubtitleMenu = ({ tracks, current, onSelect }: Props) => {
                   os nomes ficarem alinhados. */}
               <Focusable
                 label={entry.label}
-                icon={entry.value === current ? 'check' : undefined}
+                icon={
+                  entry.value === 'reload' ? 'replay' : entry.value === current ? 'check' : undefined
+                }
                 hasTVPreferredFocus={index === inicial}
                 variant="ghost"
                 onFocus={() => aoFocar(index)}
-                onPress={() => onSelect(entry.value)}
-                contentStyle={[styles.item, entry.value !== current && styles.itemIndent]}
+                onPress={() =>
+                  entry.value === 'reload' ? onReload?.() : onSelect(entry.value)
+                }
+                contentStyle={[
+                  styles.item,
+                  entry.value !== current && entry.value !== 'reload' && styles.itemIndent,
+                ]}
               />
             </View>
           ))}

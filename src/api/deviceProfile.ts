@@ -32,7 +32,12 @@ import type { DeviceProfile } from '@jellyfin/sdk/lib/generated-client/models';
 // respondeu `true` para tudo, inclusive HEVC - e tabela estatica em JS e nao
 // serve para decidir isso.
 
-const DEFAULT_MAX_STREAMING_BITRATE = 20_000_000;
+// Teto quando a medicao de banda nao rodou. O servidor limita clientes de fora
+// de casa a 5 Mbit/s (RemoteClientBitrateLimit) e o uso e sempre tratado como
+// "fora de casa": pedir mais que isso so faz o servidor recusar ou cortar.
+// O valor efetivo vem de api/bandwidth.ts, medido antes de cada reproducao.
+export const MAX_STREAMING_BITRATE = 5_000_000;
+const DEFAULT_MAX_STREAMING_BITRATE = MAX_STREAMING_BITRATE;
 const MAX_STATIC_BITRATE = 40_000_000;
 
 export type ProfileOptions = {
@@ -86,7 +91,7 @@ export const createDeviceProfile = (options: ProfileOptions = {}): DeviceProfile
     //
     // E a mesma confusao de camadas do caso mkv/mov logo abaixo: o que o
     // aparelho decodifica nao e o mesmo que o MSE aceita.
-    AudioCodec: 'aac,mp3',
+    AudioCodec: 'aac',
     MaxAudioChannels: maxAudioChannels,
     CopyTimestamps: false,
     EnableSubtitlesInManifest: false,
@@ -140,8 +145,10 @@ export const createDeviceProfile = (options: ProfileOptions = {}): DeviceProfile
       // Com TS o hls.js demuxa e entrega buffers SEPARADOS de audio e video, que
       // e o caminho que o nativo aceita. O custo de CPU do remux em JS era
       // hipotese minha e nunca foi medido; ficar sem som nao e hipotese.
+      //
+      // E SO TS: sem perfil fMP4 de reserva. No servidor de casa, cada reinicio
+      // de transcode fMP4 usa -noaccurate_seek e a legenda adianta de 0 a 10 s.
       { ...hlsBase, Container: 'ts' },
-      { ...hlsBase, Container: 'mp4' },
       {
         Type: DlnaProfileType.Audio,
         Context: EncodingContext.Streaming,
@@ -263,9 +270,15 @@ export const createDeviceProfile = (options: ProfileOptions = {}): DeviceProfile
       { Format: 'webvtt', Method: SubtitleDeliveryMethod.External },
       { Format: 'ttml', Method: SubtitleDeliveryMethod.External },
       { Format: 'mov_text', Method: SubtitleDeliveryMethod.External },
-      // ASS/SSA exigem renderizador proprio; sem ele, queimar e o correto.
-      { Format: 'ass', Method: SubtitleDeliveryMethod.Encode },
-      { Format: 'ssa', Method: SubtitleDeliveryMethod.Encode },
+      // ASS/SSA tambem como arquivo: o app pede SEMPRE .srt (api/playback.ts) e o
+      // servidor converte, sem estilos - que e o que o SubtitleOverlay desenha.
+      // Queimar exigiria transcode com legenda, e num .strm do catalogo isso
+      // devolve 500 ("'file' scheme is not supported").
+      { Format: 'ass', Method: SubtitleDeliveryMethod.External },
+      { Format: 'ssa', Method: SubtitleDeliveryMethod.External },
+      // SAMI e a legenda do catalogo sob demanda (uma faixa externa por item).
+      { Format: 'sami', Method: SubtitleDeliveryMethod.External },
+      { Format: 'smi', Method: SubtitleDeliveryMethod.External },
       { Format: 'pgs', Method: SubtitleDeliveryMethod.Encode },
       { Format: 'pgssub', Method: SubtitleDeliveryMethod.Encode },
       { Format: 'dvdsub', Method: SubtitleDeliveryMethod.Encode },

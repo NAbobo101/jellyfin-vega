@@ -14,6 +14,14 @@ const DEINIT_TIMEOUT_MS = 3000;
 const TRY_NATIVE_HLS = false;
 const NATIVE_HLS_TIMEOUT_MS = 10_000;
 
+/** Ver o comentario em startHls: espera longa, zero repeticoes automaticas. */
+const NO_RETRY_POLICY = {
+  maxTimeToFirstByteMs: 120_000,
+  maxLoadTimeMs: 180_000,
+  timeoutRetry: null,
+  errorRetry: null,
+};
+
 /**
  * Serializa o que vier no evento de erro do nativo.
  *
@@ -44,6 +52,11 @@ export type PlayerCallbacks = {
   onEnded: () => void;
   onError: (message: string) => void;
   onTime: (currentSeconds: number) => void;
+  /**
+   * Quanto somar ao tempo do player para ter o tempo do FILME. Decidido ao ler
+   * a playlist (ver `decideTimeline`); ate la, 0.
+   */
+  onTimeline?: (offsetSeconds: number) => void;
 };
 
 export class VideoHandler {
@@ -54,6 +67,46 @@ export class VideoHandler {
   private hls: Hls | null = null;
   private usingNativeHls = false;
   private nativeHlsWatchdog: ReturnType<typeof setTimeout> | null = null;
+  private timelineDecided = false;
+
+  private get startSeconds(): number {
+    return (this.plan.startPositionTicks ?? 0) / 10_000_000;
+  }
+
+  private get runtimeSeconds(): number {
+    return (this.plan.runTimeTicks ?? 0) / 10_000_000;
+  }
+
+  /**
+   * O stream comeca no inicio do filme ou no ponto de retomada?
+   *
+   * Depende do servidor, e mudou: com o Jellyfin 10.11.6 o transcode pedido com
+   * StartTimeTicks COMECAVA no ponto de retomada (currentTime relativo). Com o
+   * 10.11.11 a playlist HLS cobre o filme INTEIRO (medido: duration 5502 s num
+   * filme de 1 h 32, currentTime 4 s apos "Continuar" em 1 h) - o filme tocava
+   * do comeco e o relogio mostrava 1 h a mais. Em vez de supor, mede: compara a
+   * duracao do stream com a do filme e com a do pedaco restante.
+   *
+   * Devolve true quando a linha do tempo e relativa (o stream ja comeca no ponto).
+   */
+  private decideTimeline(streamSeconds: number, origem: string): boolean {
+    this.timelineDecided = true;
+    const start = this.startSeconds;
+    const runtime = this.runtimeSeconds;
+    const relative =
+      start > 0 &&
+      runtime > 0 &&
+      Number.isFinite(streamSeconds) &&
+      streamSeconds > 0 &&
+      Math.abs(streamSeconds - (runtime - start)) < Math.abs(streamSeconds - runtime);
+    const offset = relative ? start : 0;
+    say(
+      `player: linha do tempo ${relative ? 'relativa' : 'absoluta'} (${origem}) · ` +
+        `stream=${Math.round(streamSeconds)}s filme=${Math.round(runtime)}s inicio=${Math.round(start)}s`,
+    );
+    this.callbacks.onTimeline?.(offset);
+    return relative;
+  }
 
   constructor(plan: PlaybackPlan, callbacks: PlayerCallbacks) {
     this.plan = plan;
@@ -188,8 +241,34 @@ export class VideoHandler {
       maxMaxBufferLength: 120,
       maxBufferSize: 20 * 1000 * 1000,
       backBufferLength: 30,
+      // Retomada: a playlist cobre o filme inteiro (ver decideTimeline), entao o
+      // proprio hls.js comeca a baixar a partir do ponto salvo.
+      startPosition: this.startSeconds > 0 ? this.startSeconds : -1,
+      // Espera longa e NENHUMA repeticao automatica, em playlist e segmento.
+      //
+      // O primeiro segmento demora: retomar no meio do filme ja levou ~13 s ate o
+      // primeiro byte, e um item do catalogo sob demanda pode levar mais de um
+      // minuto. O padrao do hls.js desiste aos 10 s e REPETE o pedido - e cada
+      // repeticao faz o servidor recriar o ffmpeg; passando de 60 s ele responde
+      // 503 e bloqueia o item por 120 s. Melhor esperar uma vez, bastante.
+      manifestLoadPolicy: { default: NO_RETRY_POLICY },
+      playlistLoadPolicy: { default: NO_RETRY_POLICY },
+      fragLoadPolicy: { default: NO_RETRY_POLICY },
     });
     this.hls = hls;
+
+    // A primeira playlist de nivel diz o tamanho do stream: e ai que se decide
+    // se o tempo e absoluto ou relativo. Se for relativo (servidor antigo), o
+    // stream ja comeca no ponto de retomada e o startPosition acima passaria do
+    // fim: recomecar do zero do stream.
+    hls.on(Hls.Events.LEVEL_LOADED, (_e, data: any) => {
+      if (this.timelineDecided) return;
+      const relative = this.decideTimeline(data?.details?.totalduration ?? 0, 'hls');
+      if (relative) {
+        hls.stopLoad();
+        hls.startLoad(0);
+      }
+    });
 
     hls.on(Hls.Events.MANIFEST_PARSED, (_e, data: any) => {
       // O codec de audio do nivel diz se o servidor honrou o perfil: se vier
@@ -217,11 +296,15 @@ export class VideoHandler {
           `msg=${String(data?.error?.message ?? data?.reason ?? '').slice(0, 120)}`,
       );
       if (data?.fatal) {
-        // Recuperacao padrao do hls.js: rede e midia sao recuperaveis.
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-          hls.startLoad();
-        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+        // Erro de MIDIA se recupera aqui mesmo (decoder local, nada vai ao
+        // servidor). Erro de REDE nao se repete sozinho: no servidor de casa
+        // cada novo pedido recria o ffmpeg. Quem decide tentar de novo e o usuario.
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
           hls.recoverMediaError();
+        } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          this.callbacks.onError(
+            'O servidor não entregou o vídeo a tempo. Pressione Voltar e tente de novo.',
+          );
         } else {
           this.callbacks.onError(`HLS ${data.details}`);
         }
@@ -258,6 +341,12 @@ export class VideoHandler {
 
   private onLoadedMetadata = () => {
     say('player: loadedmetadata');
+    // Fora do hls.js (modo URL), a retomada e um seek depois dos metadados.
+    const player = this.player;
+    if (!this.hls && !this.timelineDecided && player) {
+      const relative = this.decideTimeline(player.duration, 'url');
+      if (!relative && this.startSeconds > 0) player.currentTime = this.startSeconds;
+    }
     this.clearNativeHlsWatchdog();
     this.logAudioTracks();
     this.callbacks.onReady();
