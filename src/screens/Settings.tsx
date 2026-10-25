@@ -18,7 +18,7 @@ import { useQuery } from '@tanstack/react-query';
 import { backdropUrl } from '../api/images';
 import { fetchNextUp, fetchResume } from '../api/library';
 import { icons, type IconName } from '../assets';
-import { say } from '../debug/log';
+import { say, sayMem } from '../debug/log';
 import { setBackInterceptor } from '../hooks/backInterceptor';
 import { useFocusScale } from '../hooks/useFocusScale';
 import { SubtitleText } from '../player/SubtitleOverlay';
@@ -76,6 +76,7 @@ export const Settings = () => {
 
   useEffect(() => {
     say('tela Settings');
+    sayMem('Settings');
   }, []);
 
   const change = useCallback((key: SettingKey, delta: number, wrap = false) => {

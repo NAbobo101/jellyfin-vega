@@ -26,7 +26,7 @@ import {
   refreshSubtitles,
 } from '../api/playback';
 import type { PlaybackPlan, SubtitleTrack } from '../api/playback';
-import { say } from '../debug/log';
+import { say, sayMem } from '../debug/log';
 import type { Nav, ScreenRoute } from '../navigation';
 import { Focusable } from '../components/Focusable';
 import { SubtitleMenu, formatDelay } from '../components/SubtitleMenu';
@@ -399,7 +399,10 @@ export const Player = () => {
 
     // O decoder precisa de um instante para soltar; sair na hora deixa a proxima
     // reproducao com tela preta e so audio.
-    setTimeout(() => navigation.goBack(), BACK_DELAY_MS);
+    setTimeout(() => {
+      navigation.goBack();
+      sayMem('Player saida');
+    }, BACK_DELAY_MS);
     return true;
   }, [navigation, stopReport]);
 
@@ -696,6 +699,7 @@ export const Player = () => {
 
     // O Playing ja saiu em startPlayback, antes do primeiro segmento.
     say(`player: primeiro quadro apos ${waitedRef.current} s de espera`);
+    sayMem('Player');
     const timer = setInterval(() => {
       if (stoppedRef.current) return;
       const paused = handlerRef.current?.paused ?? false;

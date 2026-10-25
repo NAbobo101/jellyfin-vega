@@ -1,4 +1,4 @@
-import React, {memo, useCallback, useRef, useState} from 'react';
+import React, {memo, useCallback, useEffect, useRef, useState} from 'react';
 import {Image, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {useNavigation} from '@amazon-devices/react-navigation__native';
 import {useQueries, useQuery} from '@tanstack/react-query';
@@ -18,7 +18,7 @@ import {Backdrop} from '../components/Backdrop';
 import {Fade} from '../components/Fade';
 import {Focusable} from '../components/Focusable';
 import {Row} from '../components/Row';
-import {say} from '../debug/log';
+import {say, sayMem} from '../debug/log';
 import {createFocusBus, useSettledItem, type FocusBus} from '../hooks/focusBus';
 import {FocusScope, useFocusMemory} from '../hooks/useFocusMemory';
 import type {Nav} from '../navigation';
@@ -128,6 +128,16 @@ export const Home = ({onLogout}: Props) => {
   const loading = views.isLoading || resume.isLoading || nextUp.isLoading;
   const error = views.error ?? resume.error ?? nextUp.error;
 
+  // Medida para os testes: da montagem ate as tres primeiras listas chegarem.
+  const mountedAt = useRef(Date.now());
+  const readyLogged = useRef(false);
+  useEffect(() => {
+    if (loading || readyLogged.current) return;
+    readyLogged.current = true;
+    say(`Home pronta em ${Date.now() - mountedAt.current} ms`);
+    sayMem('Home');
+  }, [loading]);
+
   const resumeItems = resume.data ?? [];
   const nextUpItems = nextUp.data ?? [];
   const latestRows = latestViews.map((view, i) => ({
@@ -168,22 +178,27 @@ export const Home = ({onLogout}: Props) => {
           />
           <View style={styles.headerRight}>
             <Text style={styles.user}>{userName}</Text>
+            {/* O foco no cabecalho vai ao log: os testes automaticos so apertam OK
+                depois de ler qual botao esta focado - "Sair" desloga. */}
             <Focusable
               label="Buscar"
               icon="search"
               variant="ghost"
+              onFocus={() => say('home: foco no cabecalho Buscar')}
               onPress={() => navigation.navigate('Search')}
             />
             <Focusable
               label="Configurações"
               icon="settings"
               variant="ghost"
+              onFocus={() => say('home: foco no cabecalho Configuracoes')}
               onPress={() => navigation.navigate('Settings')}
             />
             <Focusable
               label="Sair"
               icon="logout"
               variant="ghost"
+              onFocus={() => say('home: foco no cabecalho Sair')}
               onPress={onLogout}
             />
           </View>

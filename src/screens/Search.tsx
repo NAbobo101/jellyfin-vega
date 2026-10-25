@@ -9,7 +9,7 @@ import { searchItems } from '../api/library';
 import { icons } from '../assets';
 import { Row } from '../components/Row';
 import type { CardShape } from '../components/Poster';
-import { say } from '../debug/log';
+import { say, sayMem } from '../debug/log';
 import { FocusScope, useFocusMemory } from '../hooks/useFocusMemory';
 import type { Nav } from '../navigation';
 import { useSession } from '../store/session';
@@ -47,6 +47,7 @@ export const Search = () => {
 
   useEffect(() => {
     say('tela Search');
+    sayMem('Search');
   }, []);
 
   const enabled = term.length >= MIN_CHARS;

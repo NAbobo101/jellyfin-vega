@@ -20,7 +20,7 @@ import { Focusable } from '../components/Focusable';
 import { OptionMenu } from '../components/OptionMenu';
 import { CARD, CARD_GAP, Poster, cardBlockHeight } from '../components/Poster';
 import type { Nav, ScreenRoute } from '../navigation';
-import { say } from '../debug/log';
+import { say, sayMem } from '../debug/log';
 import { setBackInterceptor } from '../hooks/backInterceptor';
 import { FocusScope, useFocusMemory } from '../hooks/useFocusMemory';
 import { queryFor, useLibraryFilters } from '../store/libraryFilters';
@@ -96,6 +96,7 @@ export const Library = () => {
 
   useEffect(() => {
     say(`tela Library: ${params.name} (${params.id}) tipo=${params.collectionType}`);
+    sayMem('Library');
   }, [params]);
 
   useEffect(() => {
@@ -106,7 +107,9 @@ export const Library = () => {
   }, [params.name, libQuery.sort, libQuery.filter, libQuery.genreName, libQuery.term]);
 
   useEffect(() => {
-    if (query.data) say(`Library ${params.name}: ${items.length} itens carregados`);
+    if (!query.data) return;
+    say(`Library ${params.name}: ${items.length} itens carregados`);
+    sayMem(`Library ${items.length} itens`);
   }, [query.data, items.length, params.name]);
 
   const openItem = useCallback(
@@ -272,6 +275,9 @@ export const Library = () => {
             hasTVPreferredFocus
             onSubmitEditing={endSearch}
             onBlur={endSearch}
+            // Medido na TV: fechar o teclado com Voltar nao tira o foco do campo
+            // (onBlur nao vem) e ele ficava em modo de edicao.
+            onEndEditing={endSearch}
             style={styles.searchInput}
             testID="library_search_input"
           />
