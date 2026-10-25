@@ -19,6 +19,7 @@ type Route = { key: string; name: string; params?: any };
 type Api = {
   navigate: (name: string, params?: any) => void;
   push: (name: string, params?: any) => void;
+  replace: (name: string, params?: any) => void;
   goBack: () => void;
   canGoBack: () => boolean;
   getCurrentRoute: () => Route | undefined;
@@ -73,6 +74,17 @@ const Navigator = ({ children }: { children: ReactNode; screenOptions?: any }) =
     if (m) base.push({ key: `r${seq++}`, name: 'Details', params: { id: m[1] } });
     // `#settings`: abre Configuracoes direto.
     if (/(^|[#&])settings\b/.test(window.location.hash)) base.push({ key: `r${seq++}`, name: 'Settings' });
+    // `#ondemand=<imdb>[&serie][&hold]`: detalhes de um titulo fora da biblioteca.
+    // `hold` para em "pronto" sem tocar (teste do pedido sem PlaybackInfo).
+    const od = /ondemand=(tt\d+)/.exec(window.location.hash);
+    if (od) {
+      const h = window.location.hash;
+      base.push({
+        key: `r${seq++}`,
+        name: 'OnDemand',
+        params: { imdb: od[1], tipo: /[#&]serie\b/.test(h) ? 'serie' : undefined, hold: /[#&]hold\b/.test(h) },
+      });
+    }
     return base;
   });
   const stackRef = useRef(stack);
@@ -87,16 +99,20 @@ const Navigator = ({ children }: { children: ReactNode; screenOptions?: any }) =
     push(name, params);
   }, [push]);
   const goBack = useCallback(() => setStack(s => (s.length > 1 ? s.slice(0, -1) : s)), []);
+  const replace = useCallback((name: string, params?: any) => {
+    setStack(s => [...s.slice(0, -1), { key: `r${seq++}`, name, params }]);
+  }, []);
 
   const api = useMemo<Api>(
     () => ({
       navigate,
       push,
+      replace,
       goBack,
       canGoBack: () => stackRef.current.length > 1,
       getCurrentRoute: () => stackRef.current[stackRef.current.length - 1],
     }),
-    [navigate, push, goBack],
+    [navigate, push, replace, goBack],
   );
 
   const container = useContext(ContainerCtx);
