@@ -198,6 +198,7 @@ export const planPlayback = async (params: {
 
   let data;
   const t0 = Date.now();
+  say(`playback: pedindo PlaybackInfo (item ${params.itemId.slice(0, 8)})`);
   try {
     ({ data } = await getMediaInfoApi(api).getPostedPlaybackInfo(
       {
@@ -230,7 +231,9 @@ export const planPlayback = async (params: {
       // valeria o de 15 s do client.ts.
       { timeout: PLAYBACK_INFO_TIMEOUT_MS },
     ));
-    say(`playback: PlaybackInfo respondeu em ${Date.now() - t0} ms`);
+    // O id junto: e a prova de QUAL item teve o stream pedido (o proximo episodio
+    // so pode aparecer aqui depois de confirmado).
+    say(`playback: PlaybackInfo respondeu em ${Date.now() - t0} ms (item ${params.itemId.slice(0, 8)})`);
   } catch (err: any) {
     say(`playback: PlaybackInfo falhou em ${Date.now() - t0} ms (HTTP ${err?.response?.status ?? '-'})`);
     // 503: o servidor passou de 60 s preparando e bloqueou o item por 120 s.
