@@ -156,7 +156,7 @@ TEST_ITEM=55735f9ef2e0ecfdfe860a547458f66d
 
 # Onde o app esta agora: a ultima linha do log inteiro que marca uma tela.
 current_screen() {
-  log_lines | grep -aoE 'tela (Details: id=[0-9a-f]+|Library|Search|Settings)|Home pronta|foco: (home|biblioteca|busca|detalhes) restaurando|player: primeiro quadro|playback: PlaybackInfo|mem Player saida' | tail -1
+  log_lines | grep -aoE 'tela (Details: id=[0-9a-f]+|OnDemand: imdb=tt[0-9]+|Library|Search|Settings)|Home pronta|foco: (home|biblioteca|busca|detalhes|sobdemanda) restaurando|player: primeiro quadro|playback: PlaybackInfo|mem Player saida' | tail -1
 }
 
 # Todo OK da bateria passa por aqui. Em Detalhes o botao focado ao abrir e
@@ -167,6 +167,13 @@ enter() {
   local scr last_details
   scr=$(current_screen)
   case "$scr" in
+    # Detalhes sob demanda: o unico botao e o pedido, que termina em play. Nunca.
+    "tela OnDemand"*|"foco: sobdemanda restaurando")
+      report "  BLOQUEADO OK em Detalhes sob demanda (${scr#tela OnDemand: }) - nada pedido, voltando"
+      FAILS=$((FAILS + 1))
+      key KEY_BACK 2
+      return 1
+      ;;
     "tela Details"*|"foco: detalhes restaurando")
       last_details=$(log_lines | grep -aoE 'tela Details: id=[0-9a-f]+' | tail -1)
       if [ "$last_details" != "tela Details: id=$TEST_ITEM" ]; then

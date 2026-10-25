@@ -25,6 +25,7 @@ import {Row} from '../components/Row';
 import {say, sayMem} from '../debug/log';
 import {createFocusBus, useSettledItem, type FocusBus} from '../hooks/focusBus';
 import {FocusScope, useFocusMemory} from '../hooks/useFocusMemory';
+import {useSeriesCompletion} from '../hooks/useSeriesCompletion';
 import type {Nav, ScreenRoute} from '../navigation';
 import {useSession} from '../store/session';
 import {colors, font, radius, spacing} from '../theme';
@@ -93,6 +94,9 @@ export const Details = () => {
     queryFn: () => fetchSeriesNextUp(userId, params.id),
     enabled: isSeries,
   });
+
+  // Serie do catalogo sob demanda: pede ao servidor os episodios que faltam.
+  const newEpisodes = useSeriesCompletion(item.data, userId);
 
   const openItem = useCallback(
     (next: BaseItemDto) => {
@@ -404,6 +408,16 @@ export const Details = () => {
             ) : null}
           </View>
         </ScrollView>
+
+        {newEpisodes ? (
+          <View style={styles.banner} pointerEvents="none">
+            <Text style={styles.bannerText}>
+              {newEpisodes === 1
+                ? '1 episódio novo'
+                : `${newEpisodes} episódios novos`}
+            </Text>
+          </View>
+        ) : null}
       </View>
     </FocusScope.Provider>
   );
@@ -525,4 +539,14 @@ const styles = StyleSheet.create({
   },
   dim: {color: colors.textDim, fontSize: font.body, padding: spacing.xl},
   error: {color: colors.danger, fontSize: font.body, padding: spacing.xl},
+  banner: {
+    position: 'absolute',
+    top: spacing.lg,
+    right: spacing.xl,
+    borderRadius: radius.button,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    backgroundColor: colors.accent,
+  },
+  bannerText: {color: '#ffffff', fontSize: font.body, fontWeight: '600'},
 });

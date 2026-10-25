@@ -20,6 +20,7 @@ import { Details } from './screens/Details';
 import { Home } from './screens/Home';
 import { Library } from './screens/Library';
 import { Login } from './screens/Login';
+import { OnDemand } from './screens/OnDemand';
 import { Player } from './screens/Player';
 import { ServerSetup } from './screens/ServerSetup';
 import { Search } from './screens/Search';
@@ -167,6 +168,7 @@ export const App = () => {
               <Stack.Screen name="Player" component={Player} />
               <Stack.Screen name="Settings" component={Settings} />
               <Stack.Screen name="Search" component={Search} />
+              <Stack.Screen name="OnDemand" component={OnDemand} />
             </Stack.Navigator>
           </NavigationContainer>
         </NavigationIndependentTree>
