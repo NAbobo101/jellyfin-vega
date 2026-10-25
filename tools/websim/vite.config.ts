@@ -47,7 +47,15 @@ export default defineConfig({
     // simulador (pela VPS) se confundiam com os da TV (pela LAN) nos logs.
     __JF_DEVICE_NAME__: JSON.stringify('Simulador (navegador)'),
   },
-  server: { port: 5173, strictPort: true, fs: { allow: [path.resolve(__dirname, '..')] } },
+  server: {
+    port: 5173,
+    strictPort: true,
+    fs: { allow: [path.resolve(__dirname, '..')] },
+    // Sem recarga automatica: com o Player aberto, cada arquivo salvo remontava a
+    // tela e abria OUTRO play no mesmo ponto (medido no servidor: 8 ffmpeg com o
+    // mesmo -ss em 40 s, 25/10 15:36 UTC). Recarregar a pagina e manual.
+    hmr: false,
+  },
   optimizeDeps: {
     esbuildOptions: { loader: { '.js': 'jsx' }, resolveExtensions: ['.web.js', '.js', '.ts', '.tsx'] },
   },

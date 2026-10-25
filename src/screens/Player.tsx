@@ -159,6 +159,19 @@ export const Player = () => {
     return () => clearInterval(timer);
   }, [ready]);
 
+  // Segundos parado esperando segmento DEPOIS do primeiro quadro (seek, rede):
+  // o primeiro segmento apos um seek num .strm leva bem mais de 5 s.
+  const [stallSeconds, setStallSeconds] = useState(0);
+  useEffect(() => {
+    if (!ready || !buffering) {
+      setStallSeconds(0);
+      return;
+    }
+    const t0 = Date.now();
+    const timer = setInterval(() => setStallSeconds(Math.round((Date.now() - t0) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [ready, buffering]);
+
   // O useTVEventHandler do Kepler registra a callback uma vez e o closure nao ve
   // as atualizacoes de estado, entao o menu vive em refs.
   //
@@ -399,7 +412,13 @@ export const Player = () => {
   const triedTranscodeRef = useRef(false);
 
   const startPlayback = useCallback(
-    async (forceTranscode: boolean, subtitleStreamIndex?: number, resumeAtSeconds?: number) => {
+    async (
+      forceTranscode: boolean,
+      subtitleStreamIndex?: number,
+      resumeAtSeconds?: number,
+      /** "Tentar de novo": a legenda que estava ligada (null = nenhuma), nao a padrao. */
+      keepSubtitle?: number | null,
+    ) => {
       try {
         let startTicks = 0;
         if (resumeAtSeconds != null) {
@@ -430,7 +449,9 @@ export const Player = () => {
         // Legenda padrao: a que o SERVIDOR escolheu pelas preferencias do usuario
         // (SubtitleMode, SubtitleLanguagePreference). So na abertura - numa
         // recarga para queimar legenda de imagem, quem escolheu foi o usuario.
-        if (subtitleStreamIndex === undefined && plan.defaultSubtitleIndex != null) {
+        if (keepSubtitle !== undefined) {
+          if (keepSubtitle != null) applySubtitleRef.current?.(keepSubtitle, plan.subtitles);
+        } else if (subtitleStreamIndex === undefined && plan.defaultSubtitleIndex != null) {
           applySubtitleRef.current?.(plan.defaultSubtitleIndex, plan.subtitles);
         }
 
@@ -627,6 +648,30 @@ export const Player = () => {
   );
   restartWithSubtitleRef.current = restartWithSubtitle;
 
+  /**
+   * "Tentar de novo" da tela de erro. A nova tentativa automatica (uma, so por
+   * timeout) ja aconteceu no hls.js; daqui em diante quem decide e o usuario.
+   * Um PlaybackInfo novo, no ponto onde parou - um transcode novo, uma vez.
+   */
+  const retry = useCallback(() => {
+    // Nunca chegou a ter plano (o PlaybackInfo falhou): repete a abertura, que
+    // busca de novo a posicao de retomada.
+    const planned = planRef.current != null;
+    const at = landingRef.current ?? positionRef.current;
+    const keep = subtitleStreamRef.current;
+    say(`player: tentar de novo${planned ? ` em ${at.toFixed(1)}s` : ''}`);
+    if (seekTimerRef.current) clearTimeout(seekTimerRef.current);
+    scrubTargetRef.current = null;
+    landingRef.current = null;
+    handlerRef.current?.destroy();
+    handlerRef.current = null;
+    startedRef.current = false;
+    setError(null);
+    setReady(false);
+    setBuffering(true);
+    void (planned ? startPlayback(false, undefined, at, keep) : startPlayback(false));
+  }, [startPlayback]);
+
   useEffect(() => {
     cancelledRef.current = false;
     void startPlayback(false);
@@ -816,7 +861,15 @@ export const Player = () => {
       <View style={[styles.screen, styles.errorScreen]}>
         <Text style={styles.errorTitle}>Não foi possível reproduzir</Text>
         <Text style={styles.errorBody}>{error}</Text>
-        <Text style={styles.errorHint}>Pressione Voltar.</Text>
+        <Focusable
+          label="Tentar de novo"
+          icon="replay"
+          variant="primary"
+          hasTVPreferredFocus
+          onPress={retry}
+          style={styles.errorAction}
+        />
+        <Text style={styles.errorHint}>Voltar sai.</Text>
       </View>
     );
   }
@@ -851,7 +904,11 @@ export const Player = () => {
               </Text>
               <Text style={styles.preparingHint}>Voltar cancela</Text>
             </>
-          ) : null}
+          ) : (
+            <Text style={styles.preparing}>
+              Carregando…{stallSeconds >= 3 ? ` ${stallSeconds} s` : ''}
+            </Text>
+          )}
         </View>
       ) : null}
 
@@ -1021,5 +1078,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     maxWidth: 600,
   },
-  errorHint: { color: colors.textFaint, fontSize: font.small, marginTop: spacing.lg },
+  errorAction: { marginTop: spacing.lg },
+  errorHint: { color: colors.textFaint, fontSize: font.small, marginTop: spacing.md },
 });

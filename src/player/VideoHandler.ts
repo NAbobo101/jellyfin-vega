@@ -14,11 +14,18 @@ const DEINIT_TIMEOUT_MS = 3000;
 const TRY_NATIVE_HLS = false;
 const NATIVE_HLS_TIMEOUT_MS = 10_000;
 
-/** Ver o comentario em startHls: espera longa, zero repeticoes automaticas. */
-const NO_RETRY_POLICY = {
-  maxTimeToFirstByteMs: 120_000,
-  maxLoadTimeMs: 180_000,
-  timeoutRetry: null,
+/**
+ * Ver o comentario em startHls: espera longa; se o tempo estourar, UMA nova
+ * tentativa depois de 10 s; erro HTTP (503 do servidor, 404, 500) nao se repete.
+ *
+ * 70 s de espera pelo primeiro byte: o primeiro segmento depois de play ou seek
+ * num .strm leva bem mais de 5 s, e o servidor desiste sozinho aos 60 s com 503 -
+ * esperando um pouco mais, a resposta dele chega antes do nosso timeout.
+ */
+const LOAD_POLICY = {
+  maxTimeToFirstByteMs: 70_000,
+  maxLoadTimeMs: 120_000,
+  timeoutRetry: { maxNumRetry: 1, retryDelayMs: 10_000, maxRetryDelayMs: 10_000 },
   errorRetry: null,
 };
 
@@ -68,6 +75,8 @@ export class VideoHandler {
   private usingNativeHls = false;
   private nativeHlsWatchdog: ReturnType<typeof setTimeout> | null = null;
   private timelineDecided = false;
+  /** Ultimo segmento pedido ao servidor (ver FRAG_LOADING em startHls). */
+  private lastFragSn: number | null = null;
 
   private get startSeconds(): number {
     return (this.plan.startPositionTicks ?? 0) / 10_000_000;
@@ -244,18 +253,34 @@ export class VideoHandler {
       // Retomada: a playlist cobre o filme inteiro (ver decideTimeline), entao o
       // proprio hls.js comeca a baixar a partir do ponto salvo.
       startPosition: this.startSeconds > 0 ? this.startSeconds : -1,
-      // Espera longa e NENHUMA repeticao automatica, em playlist e segmento.
+      // Espera longa e no maximo UMA nova tentativa, em playlist e segmento.
       //
       // O primeiro segmento demora: retomar no meio do filme ja levou ~13 s ate o
       // primeiro byte, e um item do catalogo sob demanda pode levar mais de um
-      // minuto. O padrao do hls.js desiste aos 10 s e REPETE o pedido - e cada
-      // repeticao faz o servidor recriar o ffmpeg; passando de 60 s ele responde
-      // 503 e bloqueia o item por 120 s. Melhor esperar uma vez, bastante.
-      manifestLoadPolicy: { default: NO_RETRY_POLICY },
-      playlistLoadPolicy: { default: NO_RETRY_POLICY },
-      fragLoadPolicy: { default: NO_RETRY_POLICY },
+      // minuto. O padrao do hls.js desiste aos 10 s e REPETE o pedido - medido no
+      // servidor: o mesmo -ss pedido 5x a cada 4-5 s. Aqui o pedido em andamento
+      // nunca e cancelado para repetir o mesmo segmento antes do timeout; depois
+      // dele, uma tentativa so. Falhou de novo: erro na tela com "Tentar de novo".
+      manifestLoadPolicy: { default: LOAD_POLICY },
+      playlistLoadPolicy: { default: LOAD_POLICY },
+      fragLoadPolicy: { default: LOAD_POLICY },
     });
     this.hls = hls;
+
+    // Prova barata, do lado do app, do que o servidor mede: cada segmento pedido
+    // FORA de sequencia (inicio, seek, nova tentativa) e o que faz o servidor
+    // abrir outro ffmpeg. Os pedidos sequenciais ficam fora do log.
+    hls.on(Hls.Events.FRAG_LOADING, (_e, data: any) => {
+      const sn = data?.frag?.sn;
+      if (typeof sn !== 'number') return;
+      const last = this.lastFragSn;
+      this.lastFragSn = sn;
+      if (last !== null && sn === last + 1) return;
+      say(
+        `hls: pedindo segmento ${sn}${sn === last ? ' DE NOVO' : ''} ` +
+          `(inicio ${Math.round(data.frag.start ?? 0)}s)`,
+      );
+    });
 
     // A primeira playlist de nivel diz o tamanho do stream: e ai que se decide
     // se o tempo e absoluto ou relativo. Se for relativo (servidor antigo), o
@@ -302,9 +327,9 @@ export class VideoHandler {
         if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
           hls.recoverMediaError();
         } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-          this.callbacks.onError(
-            'O servidor não entregou o vídeo a tempo. Pressione Voltar e tente de novo.',
-          );
+          // A tela de erro oferece "Tentar de novo"; a uma tentativa automatica
+          // (so por timeout) ja aconteceu antes de chegar aqui.
+          this.callbacks.onError('O servidor não entregou o vídeo a tempo.');
         } else {
           this.callbacks.onError(`HLS ${data.details}`);
         }
