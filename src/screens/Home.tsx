@@ -1,4 +1,4 @@
-import React, {memo, useCallback, useRef} from 'react';
+import React, {memo, useCallback, useRef, useState} from 'react';
 import {Image, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {useNavigation} from '@amazon-devices/react-navigation__native';
 import {useQueries, useQuery} from '@tanstack/react-query';
@@ -15,11 +15,12 @@ import {
   metaParts,
 } from '../api/library';
 import {Backdrop} from '../components/Backdrop';
+import {Fade} from '../components/Fade';
 import {Focusable} from '../components/Focusable';
 import {Row} from '../components/Row';
 import {say} from '../debug/log';
 import {createFocusBus, useSettledItem, type FocusBus} from '../hooks/focusBus';
-import {useFocusMemory} from '../hooks/useFocusMemory';
+import {FocusScope, useFocusMemory} from '../hooks/useFocusMemory';
 import type {Nav} from '../navigation';
 import {useSession} from '../store/session';
 import {colors, font, spacing} from '../theme';
@@ -40,7 +41,7 @@ export const Home = ({onLogout}: Props) => {
   const userId = useSession((s) => s.userId)!;
   const bus = useRef(createFocusBus()).current;
 
-  useFocusMemory();
+  const focusScope = useFocusMemory('home');
 
   const views = useQuery({queryKey: ['views'], queryFn: fetchViews});
   const resume = useQuery({
@@ -77,7 +78,13 @@ export const Home = ({onLogout}: Props) => {
   const rowRefs = useRef(new Map<string, View | null>());
   const currentRow = useRef<string | null>(null);
 
+  // O foco inicial preferido vale so para a PRIMEIRA entrada na tela. Medido na
+  // TV: com `hasTVPreferredFocus` ainda ligado, ao voltar de uma biblioteca o
+  // Vega devolvia o foco ao primeiro cartao da Home, por cima da restauracao.
+  const [initialFocusDone, setInitialFocusDone] = useState(false);
+
   const snapTo = useCallback((key: string) => {
+    setInitialFocusDone(true);
     if (currentRow.current === key) return;
     currentRow.current = key;
     const node = rowRefs.current.get(key);
@@ -129,9 +136,14 @@ export const Home = ({onLogout}: Props) => {
   }));
 
   // Exatamente um elemento inicia com foco: o primeiro cartao da primeira linha
-  // que tiver conteudo. Dois competindo causam flicker.
+  // que tiver conteudo. Dois competindo causam flicker. E so depois de as duas
+  // primeiras linhas carregarem: decidir antes fazia o foco nascer em "Proximos"
+  // e pular para "Continuar" quando este chegava (medido na TV).
+  const settled = !resume.isLoading && !nextUp.isLoading;
   const firstRow =
-    resumeItems.length > 0
+    !settled || initialFocusDone
+      ? null
+      : resumeItems.length > 0
       ? 'resume'
       : nextUpItems.length > 0
       ? 'nextUp'
@@ -144,84 +156,92 @@ export const Home = ({onLogout}: Props) => {
     latestRows.find((r) => r.items.length)?.items[0];
 
   return (
-    <View style={styles.screen}>
-      <Hero bus={bus} fallback={initialHero} />
+    <FocusScope.Provider value={focusScope}>
+      <View style={styles.screen}>
+        <Hero bus={bus} fallback={initialHero} />
 
-      <View style={styles.header} pointerEvents="box-none">
-        <Image source={images.logo} style={styles.logo} resizeMode="contain" />
-        <View style={styles.headerRight}>
-          <Text style={styles.user}>{userName}</Text>
-          <Focusable
-            label="Sair"
-            icon="logout"
-            variant="ghost"
-            onPress={onLogout}
+        <View style={styles.header} pointerEvents="box-none">
+          <Image
+            source={images.logo}
+            style={styles.logo}
+            resizeMode="contain"
           />
+          <View style={styles.headerRight}>
+            <Text style={styles.user}>{userName}</Text>
+            <Focusable
+              label="Sair"
+              icon="logout"
+              variant="ghost"
+              onPress={onLogout}
+            />
+          </View>
         </View>
-      </View>
 
-      <ScrollView
-        ref={scrollRef}
-        style={styles.rows}
-        contentContainerStyle={styles.rowsContent}
-        showsVerticalScrollIndicator={false}>
-        {/* Referencia para medir as linhas: as posicoes saem relativas a este View. */}
-        <View ref={contentRef}>
-          {error ? (
-            <Text style={styles.error}>{String((error as Error).message)}</Text>
-          ) : null}
-          {loading ? <Text style={styles.dim}>Carregando…</Text> : null}
+        <ScrollView
+          ref={scrollRef}
+          style={styles.rows}
+          contentContainerStyle={styles.rowsContent}
+          showsVerticalScrollIndicator={false}>
+          {/* Referencia para medir as linhas: as posicoes saem relativas a este View. */}
+          <View ref={contentRef}>
+            {error ? (
+              <Text style={styles.error}>
+                {String((error as Error).message)}
+              </Text>
+            ) : null}
+            {loading ? <Text style={styles.dim}>Carregando…</Text> : null}
 
-          <View ref={rowRef('resume')}>
-            <Row
-              title="Continuar assistindo"
-              items={resumeItems}
-              shape="landscape"
-              rowKey="resume"
-              onRowFocus={snapTo}
-              onSelect={openItem}
-              onItemFocus={bus.publish}
-              preferFocus={firstRow === 'resume'}
-            />
-          </View>
-          <View ref={rowRef('nextUp')}>
-            <Row
-              title="Próximos episódios"
-              items={nextUpItems}
-              shape="landscape"
-              rowKey="nextUp"
-              onRowFocus={snapTo}
-              onSelect={openItem}
-              onItemFocus={bus.publish}
-              preferFocus={firstRow === 'nextUp'}
-            />
-          </View>
-          <View ref={rowRef('views')}>
-            <Row
-              title="Bibliotecas"
-              items={views.data ?? []}
-              shape="landscape"
-              rowKey="views"
-              onRowFocus={snapTo}
-              onSelect={openView}
-              preferFocus={firstRow === 'views'}
-            />
-          </View>
-          {latestRows.map(({view, items}) => (
-            <View key={view.Id} ref={rowRef(`latest:${view.Id}`)}>
+            <View ref={rowRef('resume')}>
               <Row
-                title={`Adicionados em ${view.Name}`}
-                items={items}
-                rowKey={`latest:${view.Id}`}
+                title="Continuar assistindo"
+                items={resumeItems}
+                shape="landscape"
+                rowKey="resume"
                 onRowFocus={snapTo}
                 onSelect={openItem}
                 onItemFocus={bus.publish}
+                preferFocus={firstRow === 'resume'}
               />
             </View>
-          ))}
-        </View>
-      </ScrollView>
-    </View>
+            <View ref={rowRef('nextUp')}>
+              <Row
+                title="Próximos episódios"
+                items={nextUpItems}
+                shape="landscape"
+                rowKey="nextUp"
+                onRowFocus={snapTo}
+                onSelect={openItem}
+                onItemFocus={bus.publish}
+                preferFocus={firstRow === 'nextUp'}
+              />
+            </View>
+            <View ref={rowRef('views')}>
+              <Row
+                title="Bibliotecas"
+                items={views.data ?? []}
+                shape="landscape"
+                rowKey="views"
+                onRowFocus={snapTo}
+                onSelect={openView}
+                preferFocus={firstRow === 'views'}
+              />
+            </View>
+            {latestRows.map(({view, items}) => (
+              <View key={view.Id} ref={rowRef(`latest:${view.Id}`)}>
+                <Row
+                  title={`Adicionados em ${view.Name}`}
+                  items={items}
+                  rowKey={`latest:${view.Id}`}
+                  onRowFocus={snapTo}
+                  onSelect={openItem}
+                  onItemFocus={bus.publish}
+                />
+              </View>
+            ))}
+          </View>
+        </ScrollView>
+      </View>
+    </FocusScope.Provider>
   );
 };
 
@@ -245,9 +265,11 @@ const Hero = memo(
       <>
         <Backdrop uri={backdropUrl(item)} style={styles.backdrop} />
         {/* Escurece a faixa do cabecalho: o nome do usuario sumia sobre backdrops claros. */}
-        <Image
-          source={images.fadeTop}
-          resizeMode="stretch"
+        <Fade
+          edge="top"
+          color={colors.background}
+          strength={0.85}
+          steps={16}
           style={styles.headerScrim}
         />
         <View style={styles.hero} pointerEvents="none">
@@ -274,7 +296,7 @@ const Hero = memo(
 const styles = StyleSheet.create({
   screen: {flex: 1, backgroundColor: colors.background},
   backdrop: {top: 0, right: 0, width: '68%', height: 330},
-  headerScrim: {position: 'absolute', top: 0, left: 0, right: 0, height: 90},
+  headerScrim: {top: 0, left: 0, right: 0, height: 90},
   header: {
     position: 'absolute',
     top: spacing.lg,

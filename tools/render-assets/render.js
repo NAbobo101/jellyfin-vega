@@ -69,38 +69,10 @@ const ICONS = {
   tv: 'M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z',
 };
 
-// --- Degrades, com a cor JA no PNG ---
-// Primeira versao era branca e pintada com tintColor: no simulador a borda do
-// PNG aparecia como um retangulo, e nao ha garantia de como o Vega aplica
-// tintColor sobre alfa. Cor embutida nao depende de nada.
-// BG tem de ser igual a colors.background (src/theme.ts).
-const BG = '#101010';
-// Curva suave (ease) em vez de linear: o linear deixa uma "quina" visivel onde
-// o degrade encontra a cor solida.
-const stops = (color, from, to) => {
-  const n = 12;
-  return Array.from({ length: n + 1 }, (_, i) => {
-    const t = i / n;
-    const eased = t * t * (3 - 2 * t);
-    const a = from + (to - from) * eased;
-    return `<stop offset="${t}" stop-color="${color}" stop-opacity="${a.toFixed(3)}"/>`;
-  }).join('');
-};
-const vertical = (color, from, to) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 256">
-  <defs><linearGradient id="f" x1="0" y1="0" x2="0" y2="1">${stops(color, from, to)}</linearGradient></defs>
-  <rect width="4" height="256" fill="url(#f)"/></svg>`;
-const horizontal = (color, from, to) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 4">
-  <defs><linearGradient id="f" x1="0" y1="0" x2="1" y2="0">${stops(color, from, to)}</linearGradient></defs>
-  <rect width="256" height="4" fill="url(#f)"/></svg>`;
+// Degrades nao sao gerados aqui: PNG de degrade esticado nao aparece no Vega
+// (medido em 25/10/2026). Ver src/components/Fade.tsx.
 
 out('assets/image/app_icon.png', appIcon, 512);
 out('src/assets/logo.png', logoFull, 504);
 out('src/assets/logo-mark.png', logoMark, 256);
-// Backdrops se dissolvem no fundo da tela: pela esquerda, por baixo e (atras do
-// cabecalho da Home) por cima.
-out('src/assets/fade-left.png', horizontal(BG, 1, 0), 256);
-out('src/assets/fade-bottom.png', vertical(BG, 0, 1), 4);
-out('src/assets/fade-top.png', vertical(BG, 0.85, 0), 4);
-// Rodape do player: preto sobre o video.
-out('src/assets/fade-player.png', vertical('#000000', 0, 0.92), 4);
 for (const [name, d] of Object.entries(ICONS)) out(`src/assets/icons/${name}.png`, icon(d), 72);

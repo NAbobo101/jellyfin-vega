@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useContext, useRef } from 'react';
 import {
   Animated,
   Image,
@@ -6,10 +6,12 @@ import {
   StyleSheet,
   Text,
   type StyleProp,
+  type View,
   type ViewStyle,
 } from 'react-native';
 
 import { icons, type IconName } from '../assets';
+import { FocusScope, noteFocus } from '../hooks/useFocusMemory';
 import { useFocusScale } from '../hooks/useFocusScale';
 import { colors, font, radius, spacing } from '../theme';
 
@@ -56,11 +58,18 @@ export const Focusable = ({
   contentStyle,
   testID,
 }: Props) => {
-  const { focused, scale, handleFocus, handleBlur } = useFocusScale(onFocus, 1.05);
+  const pressRef = useRef<View>(null);
+  const scope = useContext(FocusScope);
+  const notify = useCallback(() => {
+    noteFocus(scope, pressRef.current);
+    onFocus?.();
+  }, [scope, onFocus]);
+  const { focused, scale, handleFocus, handleBlur } = useFocusScale(notify, 1.05);
   const textColor = focused ? colors.onFocus : disabled ? colors.textFaint : colors.text;
 
   return (
     <Pressable
+      ref={pressRef}
       testID={testID}
       role="button"
       disabled={disabled}

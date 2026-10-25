@@ -1,10 +1,11 @@
-import React, { memo, useCallback } from 'react';
+import React, { memo, useCallback, useContext, useRef } from 'react';
 import { Animated, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { BaseItemDto } from '@jellyfin/sdk/lib/generated-client/models';
 
 import { icons } from '../assets';
 import { cardLines, watchedFraction } from '../api/library';
 import { landscapeUrl, posterUrl } from '../api/images';
+import { FocusScope, noteFocus } from '../hooks/useFocusMemory';
 import { useFocusScale } from '../hooks/useFocusScale';
 import { colors, font, radius, spacing } from '../theme';
 
@@ -42,7 +43,12 @@ const PosterCard = ({
   context = 'default',
   hasTVPreferredFocus,
 }: Props) => {
-  const notify = useCallback(() => onFocus?.(item), [onFocus, item]);
+  const pressRef = useRef<View>(null);
+  const scope = useContext(FocusScope);
+  const notify = useCallback(() => {
+    noteFocus(scope, pressRef.current);
+    onFocus?.(item);
+  }, [scope, onFocus, item]);
   const { focused, scale, handleFocus, handleBlur } = useFocusScale(notify);
 
   const size = CARD[shape];
@@ -53,6 +59,7 @@ const PosterCard = ({
 
   return (
     <Pressable
+      ref={pressRef}
       role="button"
       onPress={() => onPress(item)}
       onFocus={handleFocus}

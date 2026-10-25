@@ -32,7 +32,8 @@ import { VideoHandler } from '../player/VideoHandler';
 import { SubtitleOverlay } from '../player/SubtitleOverlay';
 import { publishTime } from '../player/timeBus';
 import type { Cue } from '../player/subtitles';
-import { icons, images, type IconName } from '../assets';
+import { icons, type IconName } from '../assets';
+import { Fade } from '../components/Fade';
 import { useSession } from '../store/session';
 import { colors, font, spacing } from '../theme';
 
@@ -551,7 +552,7 @@ export const Player = () => {
 
       {controlsVisible ? (
         <View style={styles.controls} pointerEvents="none">
-          <Image source={images.fadePlayer} resizeMode="stretch" style={styles.controlsFade} />
+          <Fade edge="bottom" color="#000000" strength={0.92} steps={24} style={styles.controlsFade} />
           <View style={styles.controlsBody}>
             <Text style={styles.title} numberOfLines={1}>
               {title}
@@ -623,7 +624,7 @@ const styles = StyleSheet.create({
   controls: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 200, zIndex: 5 },
   // Degrade do transparente ao preto: os controles ficam legiveis sem tampar o
   // filme com um retangulo.
-  controlsFade: { ...StyleSheet.absoluteFillObject, width: '100%', height: '100%' },
+  controlsFade: { left: 0, right: 0, top: 0, bottom: 0 },
   controlsBody: {
     position: 'absolute',
     left: spacing.xl,

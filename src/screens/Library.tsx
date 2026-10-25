@@ -10,7 +10,7 @@ import { fetchLibraryItems } from '../api/library';
 import { CARD, CARD_GAP, Poster, cardBlockHeight } from '../components/Poster';
 import type { Nav, ScreenRoute } from '../navigation';
 import { say } from '../debug/log';
-import { useFocusMemory } from '../hooks/useFocusMemory';
+import { FocusScope, useFocusMemory } from '../hooks/useFocusMemory';
 import { useSession } from '../store/session';
 import { colors, font, spacing } from '../theme';
 
@@ -38,7 +38,7 @@ export const Library = () => {
   const { params } = useRoute<ScreenRoute<'Library'>>();
   const userId = useSession(s => s.userId)!;
 
-  useFocusMemory();
+  const focusScope = useFocusMemory('biblioteca');
 
   const query = useInfiniteQuery({
     queryKey: ['library', params.id],
@@ -105,6 +105,7 @@ export const Library = () => {
   );
 
   return (
+    <FocusScope.Provider value={focusScope}>
     <View style={styles.screen}>
       <View style={styles.header}>
         <Text style={styles.title} numberOfLines={1}>
@@ -137,6 +138,7 @@ export const Library = () => {
         />
       </TVFocusGuideView>
     </View>
+    </FocusScope.Provider>
   );
 };
 

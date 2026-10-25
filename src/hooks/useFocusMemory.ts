@@ -1,49 +1,87 @@
-import { useCallback, useRef } from 'react';
+import { createContext, useCallback } from 'react';
 import { FocusManager } from '@amazon-devices/react-native-kepler';
 import { useFocusEffect } from '@amazon-devices/react-navigation__core';
+import { useRoute } from '@amazon-devices/react-navigation__native';
+
+import { say } from '../debug/log';
 
 /**
- * Guarda o elemento focado e o restaura ao voltar para a tela.
+ * Memoria de foco por tela: ao voltar para uma tela, o foco volta para o
+ * elemento de onde se saiu.
  *
- * O `TVFocusGuideView autoFocus` lembra o ultimo filho focado *dentro dele*, mas
- * isso nao sobrevive a navegacao entre telas: ao voltar de uma biblioteca a Home
- * ficava sem nada focado e o controle remoto parava de responder.
+ * Historia, toda medida na TV:
+ *  - sem isto, ao voltar de uma biblioteca a Home ficava sem nada focado e o
+ *    controle parava de responder;
+ *  - a versao anterior amostrava `FocusManager.getFocused()` a cada 500 ms e
+ *    restaurava a tag. Na pratica, ao voltar nada ficava focado e o PRIMEIRO
+ *    aperto do direcional so "achava" o foco de novo - o usuario perdia um
+ *    aperto, e o OK seguinte reabria a mesma biblioteca.
  *
- * O foco e amostrado enquanto a tela esta ativa, e nao no momento de sair: ao
- * navegar, o nativo ja limpou o foco e `getFocused()` devolve nada - a primeira
- * versao deste hook guardava o valor uma unica vez e restaurava sempre o mesmo
- * elemento, ignorando para onde o usuario tinha andado depois.
+ * Agora e deterministico: cada botao/cartao AVISA quando ganha foco
+ * (`noteFocus`), dizendo a qual tela pertence pelo contexto `FocusScope` (a key
+ * da rota - duas telas de Detalhes empilhadas sao escopos diferentes). Ao voltar,
+ * o hook foca de novo aquele componente e confere pelo mesmo aviso, repetindo se
+ * o nativo ainda nao tiver aceitado.
  */
-const SAMPLE_MS = 500;
-const RESTORE_DELAY_MS = 120;
+export const FocusScope = createContext<string | null>(null);
 
-export const useFocusMemory = () => {
-  const lastFocused = useRef<number | null>(null);
+const lastByScope = new Map<string, unknown>();
+let current: unknown = null;
+
+/** Chamado por Focusable e Poster no onFocus, com a ref do Pressable. */
+export const noteFocus = (scope: string | null, component: unknown) => {
+  if (!component) return;
+  current = component;
+  if (scope) lastByScope.set(scope, component);
+};
+
+const RESTORE_DELAY_MS = 120;
+const RESTORE_RETRY_MS = 150;
+const RESTORE_ATTEMPTS = 5;
+
+/** Retorna o escopo da tela, para o `<FocusScope.Provider value={...}>`. */
+export const useFocusMemory = (label = 'tela') => {
+  const scope = useRoute().key;
 
   useFocusEffect(
     useCallback(() => {
-      // Restaura o ultimo foco conhecido. O atraso e para a tela estar montada
-      // e visivel quando o nativo receber o pedido.
-      const restore = setTimeout(() => {
-        const tag = lastFocused.current;
-        if (tag == null) return;
-        try {
-          FocusManager.focus(tag);
-        } catch {
-          // Tag expirada (a arvore mudou): o autoFocus do guide assume.
-        }
-      }, RESTORE_DELAY_MS);
+      // Captura o alvo AGORA, antes de qualquer foco novo desta volta sobrescreve-lo.
+      const target = lastByScope.get(scope);
+      // Ao SAIR da tela, esquece quem foi o ultimo focado. Sem isso, voltando de
+      // uma tela sem nada focavel (biblioteca vazia - medido na TV), o "ultimo
+      // focado" ainda era o cartao daqui, a conferencia dava sucesso e o foco
+      // nativo, perdido, nunca era restaurado.
+      const forget = () => {
+        current = null;
+      };
+      if (!target) return forget;
 
-      // Amostra o foco enquanto a tela estiver ativa.
-      const watch = setInterval(() => {
-        const tag = FocusManager.getFocused?.();
-        if (typeof tag === 'number') lastFocused.current = tag;
-      }, SAMPLE_MS);
+      say(`foco: ${label} restaurando`);
+      const timers: ReturnType<typeof setTimeout>[] = [];
+      const attempt = (n: number) => {
+        if (current === target) {
+          if (n > 1) say(`foco: ${label} restaurado (tentativa ${n - 1})`);
+          return;
+        }
+        if (n > RESTORE_ATTEMPTS) {
+          say(`foco: ${label} nao restaurou`);
+          return;
+        }
+        try {
+          FocusManager.focus(target as any);
+        } catch (err: any) {
+          say(`foco: ${label} focus() falhou: ${err?.message ?? err}`);
+        }
+        timers.push(setTimeout(() => attempt(n + 1), RESTORE_RETRY_MS));
+      };
+      timers.push(setTimeout(() => attempt(1), RESTORE_DELAY_MS));
 
       return () => {
-        clearTimeout(restore);
-        clearInterval(watch);
+        timers.forEach(clearTimeout);
+        forget();
       };
-    }, []),
+    }, [scope, label]),
   );
+
+  return scope;
 };

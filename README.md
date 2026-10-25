@@ -26,7 +26,7 @@ servidor não muda nada.
 | ✅ | Reprodução **HLS via hls.js sobre MSE**, com áudio |
 | ✅ | **Legendas** SRT/WebVTT desenhadas em JavaScript, com seletor rolável |
 | ✅ | Pausa, avançar e retroceder pelo controle; retomada de posição |
-| 🚧 | Passada de design (a interface atual é um esqueleto funcional) |
+| ✅ | Interface com a identidade do Jellyfin, pensada para o controle remoto |
 | ⏳ | Menu de faixa de áudio |
 | — | Música e Live TV estão fora da v1 |
 
@@ -178,7 +178,7 @@ tools/
   collector.js         coletor HTTP dos logs do app e das capturas de tela (porta 8099)
   shot.sh              captura a tela da TV
   regress.sh           regressão de navegação dirigida pelo inputd-cli
-  render-assets/       gera os PNGs (ícone, logotipo, ícones, degradês) a partir de SVG
+  render-assets/       gera os PNGs (ícone do launcher, logotipo, ícones) a partir de SVG
   websim/              simulador no navegador (Vite + react-native-web + shims do Vega)
 assets/image/
   app_icon.png         ícone do launcher (512×512), declarado no manifest.toml
@@ -201,9 +201,9 @@ src/
     subtitles.ts       parser SRT/VTT puro
     timeBus.ts         pub/sub do currentTime
     SubtitleOverlay.tsx
-  components/          Focusable, Poster (cartão 2:3 ou 16:9), Row, Backdrop, AuthLayout, SubtitleMenu
+  components/          Focusable, Poster (cartão 2:3 ou 16:9), Row, Backdrop, Fade, AuthLayout, SubtitleMenu
   hooks/               useFocusMemory, useFocusScale, focusBus (item focado sem re-render da tela)
-  assets/              logotipo, ícones e degradês (PNGs brancos, pintados com tintColor)
+  assets/              logotipo e ícones (PNGs; ícones brancos, pintados com tintColor)
   theme.ts             cores, espaçamento e tipografia em dp
   screens/             ServerSetup, Login, Home, Library, Details, Player
 ```
@@ -215,9 +215,17 @@ Toda chamada ao servidor passa por `src/api/`, então trocar a versão do SDK é
 - **Identidade do Jellyfin**: fundo `#101010`, acento azul `#00A4DC`, roxo `#AA5CC3` no logotipo.
 - **Foco**: o elemento focado fica branco e cresce 5–7%. É o mesmo sinal em toda tela e se lê
   sobre qualquer imagem.
-- **Degradês e ícones são PNGs** gerados por `tools/render-assets/setup.sh`. Não há garantia de
-  `react-native-linear-gradient` ou de fonte de ícones no Vega, e um PNG pintado com
-  `tintColor` funciona em qualquer caso.
+- **Ícones são PNGs brancos** gerados por `tools/render-assets/setup.sh` e pintados com
+  `tintColor`. Assim não dependemos de fonte de ícones nem de SVG no Vega.
+- **Degradês são faixas de cor sólida** (`components/Fade.tsx`), com as bordas alinhadas ao
+  pixel físico. Foi a terceira tentativa, todas medidas na TV:
+  1. PNG de degradê esticado: não aparece no Vega.
+  2. Faixas com `flex: 1`: deixam frestas de subpixel por onde a imagem vaza em linhas claras.
+  3. Camadas sobrepostas: geram sobredesenho demais para a GPU do Stick.
+- **Memória de foco** (`hooks/useFocusMemory.ts`): ao voltar para uma tela, o foco volta ao
+  elemento de onde se saiu. Cada botão ou cartão avisa quando ganha foco, e a restauração é
+  conferida. A versão que amostrava `FocusManager.getFocused()` deixava a tela sem foco ao
+  voltar, e o primeiro aperto do direcional se perdia.
 - O destaque da Home e a sinopse do episódio seguem o foco por um canal próprio
   (`hooks/focusBus.ts`), com espera de ~350 ms: varrer uma linha no direcional não baixa um
   backdrop por cartão nem re-renderiza a tela.
