@@ -167,8 +167,19 @@ export const startSeriesCompletion = async (itemId: string): Promise<number> => 
   }
 };
 
-export const fetchSeriesCompletion = async (tvdb: string): Promise<{ encontrados?: number }> => {
-  const { data } = await request<{ encontrados?: number }>('get', `completar/${encodeURIComponent(tvdb)}`);
+/**
+ * Andamento do completar. `estado` e `detalhe` nao estavam na especificacao, mas
+ * vem na resposta (medido: {"estado": "pronto", "encontrados": 0, "detalhe":
+ * "5 de 5 episodios"}); o Joao autorizou usar o `estado` para parar de consultar.
+ */
+export type SeriesCompletion = {
+  encontrados?: number;
+  estado?: string;
+  detalhe?: string | null;
+};
+
+export const fetchSeriesCompletion = async (tvdb: string): Promise<SeriesCompletion> => {
+  const { data } = await request<SeriesCompletion>('get', `completar/${encodeURIComponent(tvdb)}`);
   return data ?? {};
 };
 
