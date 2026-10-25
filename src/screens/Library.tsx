@@ -273,6 +273,7 @@ export const Library = () => {
             keyboardUiMode="half-screen"
             auxOptions={`title:Buscar em ${params.name}`}
             hasTVPreferredFocus
+            onFocus={() => say('library: foco campo de busca')}
             onSubmitEditing={endSearch}
             onBlur={endSearch}
             // Medido na TV: fechar o teclado com Voltar nao tira o foco do campo
@@ -287,6 +288,7 @@ export const Library = () => {
             icon="search"
             label={libQuery.term ? `"${libQuery.term}"` : 'Buscar'}
             selected={!!libQuery.term}
+            onFocus={() => say('library: foco Buscar')}
             onPress={startSearch}
             style={styles.pillOuter}
             contentStyle={styles.pill}
@@ -296,6 +298,7 @@ export const Library = () => {
           nativeRef={sortRef}
           icon="sort"
           label={`Ordem: ${sortShort}`}
+          onFocus={() => say('library: foco Ordem')}
           onPress={() => openMenu('sort')}
           style={styles.pillOuter}
           contentStyle={styles.pill}
@@ -304,6 +307,7 @@ export const Library = () => {
           nativeRef={filterRef}
           icon="filter"
           label={`Mostrar: ${filterLabel}`}
+          onFocus={() => say('library: foco Mostrar')}
           onPress={() => openMenu('filter')}
           style={styles.pillOuter}
           contentStyle={styles.pill}
@@ -312,6 +316,7 @@ export const Library = () => {
           nativeRef={genreRef}
           icon="tag"
           label={`Gênero: ${libQuery.genreName ?? 'Todos'}`}
+          onFocus={() => say('library: foco Genero')}
           onPress={() => openMenu('genre')}
           style={styles.pillOuter}
           contentStyle={styles.pill}
@@ -321,6 +326,7 @@ export const Library = () => {
             icon="close"
             label="Limpar"
             variant="ghost"
+            onFocus={() => say('library: foco Limpar')}
             onPress={clearAll}
             style={styles.pillOuter}
             contentStyle={styles.pill}

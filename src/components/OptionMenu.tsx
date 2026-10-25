@@ -4,6 +4,7 @@ import { TVFocusGuideView } from '@amazon-devices/react-native-kepler';
 
 import { icons, type IconName } from '../assets';
 import { Focusable } from './Focusable';
+import { say } from '../debug/log';
 import { colors, font, spacing } from '../theme';
 
 /**
@@ -44,9 +45,13 @@ export const OptionMenu = ({ title, icon, options, selected, onSelect, loadingLa
     if (topo.current > 0) {
       scroll.current?.scrollTo({ y: topo.current * ROW_HEIGHT, animated: false });
     }
-  }, [options.length]);
+    // Os testes automaticos so escolhem depois de ler que o menu abriu e qual
+    // opcao esta focada (ver tools/e2e).
+    if (!loadingLabel && options.length > 0) say(`menu: ${title} aberto (${options.length} opcoes)`);
+  }, [options.length, loadingLabel, title]);
 
   const aoFocar = useCallback((index: number) => {
+    say(`menu: foco ${options[index]?.label ?? index}`);
     setFocado(index);
     let proximo = topo.current;
     if (index < proximo) proximo = index;
@@ -55,7 +60,7 @@ export const OptionMenu = ({ title, icon, options, selected, onSelect, loadingLa
       topo.current = proximo;
       scroll.current?.scrollTo({ y: proximo * ROW_HEIGHT, animated: false });
     }
-  }, []);
+  }, [options]);
 
   return (
     <View style={styles.menu}>
