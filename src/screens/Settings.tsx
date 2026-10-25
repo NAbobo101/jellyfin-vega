@@ -73,9 +73,11 @@ export const Settings = () => {
   }, []);
 
   const change = useCallback((key: SettingKey, delta: number, wrap = false) => {
-    const store = useSubtitleAppearance.getState();
-    store.step(key, delta, wrap);
-    say(`config: legenda ${key} = ${String(useSubtitleAppearance.getState()[key])}`);
+    const before = useSubtitleAppearance.getState()[key];
+    useSubtitleAppearance.getState().step(key, delta, wrap);
+    const after = useSubtitleAppearance.getState()[key];
+    // No limite da lista a seta nao muda nada; nao poluir o log com isso.
+    if (after !== before) say(`config: legenda ${key} = ${String(after)}`);
   }, []);
 
   const openFullscreen = useCallback(() => {
