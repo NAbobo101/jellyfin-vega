@@ -7,7 +7,12 @@ export type RootStackParamList = {
   Home: undefined;
   Library: { id: string; name: string; collectionType?: string | null };
   Details: { id: string };
-  Player: { id: string; resume: boolean };
+  /**
+   * `autoRun`: quantos episodios seguidos entraram por autoplay ate este (para o
+   * "Ainda esta assistindo?"). `startAt` (so no desenvolvimento): comeca neste
+   * segundo do filme.
+   */
+  Player: { id: string; resume: boolean; autoRun?: number; startAt?: number };
   Settings: undefined;
   Search: undefined;
   /**

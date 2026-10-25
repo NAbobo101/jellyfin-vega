@@ -26,6 +26,7 @@ import { ServerSetup } from './screens/ServerSetup';
 import { Search } from './screens/Search';
 import { Settings } from './screens/Settings';
 import { images } from './assets';
+import { usePlaybackPrefs } from './store/playbackPrefs';
 import { useSession } from './store/session';
 import { useSubtitleAppearance } from './store/subtitleAppearance';
 import { colors } from './theme';
@@ -58,6 +59,7 @@ export const App = () => {
     say('=== app iniciou ===');
     void hydrate();
     void useSubtitleAppearance.getState().hydrate();
+    void usePlaybackPrefs.getState().hydrate();
   }, [hydrate]);
 
   const goLogin = useCallback(() => {
