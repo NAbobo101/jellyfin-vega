@@ -18,6 +18,7 @@ const COLLECTOR = 'http://127.0.0.1:8099/';
 const COLLECTOR_RETRY_MS = 15_000;
 let collectorPausedUntil = 0;
 let lagMonitorStarted = false;
+let ignoreNextLag = false;
 
 export const say = (msg: string) => {
   console.log(`[jf] ${msg}`);
@@ -58,8 +59,12 @@ const startLagMonitor = () => {
   setInterval(() => {
     const now = Date.now();
     const lag = now - expected;
-    maxLag = Math.max(maxLag, lag);
     expected = now + LAG_TICK_MS;
+    if (ignoreNextLag) {
+      ignoreNextLag = false;
+      return;
+    }
+    maxLag = Math.max(maxLag, lag);
     // Travamento grande vai na hora, para cruzar com o que o app fazia.
     if (lag >= LAG_SPIKE_MS) say(`jank: pico de ${lag} ms`);
     if (now - windowStart >= LAG_WINDOW_MS) {
@@ -78,6 +83,16 @@ const startLagMonitor = () => {
  */
 export const sayMem = (tag: string) => {
   try {
+    // So no desenvolvimento (coletor de pe): forca uma coleta completa antes de
+    // medir. O Hermes daqui e Hades incremental e recolhe a geracao velha
+    // preguicosamente - sem isto, "vivo" misturava lixo com memoria retida e
+    // parecia vazamento. Em uso normal nunca roda (a pausa da coleta custa caro).
+    const forceGc = (globalThis as any).gc;
+    if (lagMonitorStarted && typeof forceGc === 'function') {
+      forceGc();
+      // A pausa e nossa, nao do app: o monitor de atraso nao conta este tique.
+      ignoreNextLag = true;
+    }
     const s = (globalThis as any).HermesInternal?.getInstrumentedStats?.();
     if (!s) return;
     const mb = (bytes: number) => (bytes / 1048576).toFixed(1);

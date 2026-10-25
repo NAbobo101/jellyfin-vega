@@ -225,4 +225,4 @@ menu_pick() { # menu_pick "Titulo do menu" "Rotulo da opcao"
 
 # --- memoria -------------------------------------------------------------------------
 # Lista "tag heap" das linhas "mem ..." do passo.
-mem_lines() { since_mark | grep -a 'mem ' | sed -E 's/^.*mem (.*): heap=([0-9.]+)MB vivo=([0-9.]+)MB.*/\1 heap=\2 vivo=\3/'; }
+mem_lines() { since_mark | grep -a 'mem ' | sed -E 's/^.*mem (.*): heap=([0-9.]+)MB vivo=([0-9.]+)MB gcs=([0-9]+).*/\1 heap=\2 vivo=\3 gcs=\4/'; }

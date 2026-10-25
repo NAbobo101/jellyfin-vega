@@ -100,20 +100,24 @@ s_library() {
 }
 
 s_details_stress() {
-  scenario "Estresse: abrir e fechar Detalhes 15x a partir da grade"
+  local n="${STRESS_N:-15}"
+  scenario "Estresse: abrir e fechar Detalhes ${n}x a partir da grade"
   open_filmes || return
   mark
-  for i in $(seq 15); do
+  for i in $(seq "$n"); do
     enter 2.5
     key KEY_BACK 1.8
     [ $((i % 5)) -eq 0 ] && key KEY_RIGHT 1
   done
-  expect_count "Detalhes abertos" "tela Details" 15 15
-  expect_count "Detalhes carregados" "Details carregado" 15 15
+  expect_count "Detalhes abertos" "tela Details" "$n" "$n"
+  expect_count "Detalhes carregados" "Details carregado" "$n" "$n"
   expect_not "nenhum erro de JS" "GLOBAL (FATAL|ERRO)"
   expect_not "nada tocou" "playback:"
-  note "heap/vivo em cada abertura (MB): $(mem_lines | grep '^Details' | sed -E 's/.*heap=([0-9.]+) vivo=([0-9.]+)/\1\/\2/' | tr '\n' ' ')"
-  note "tempo medio por ida e volta: $(( $(elapsed_ms) / 15 )) ms"
+  # vivo = bytes alocados no heap, inclusive lixo ainda nao coletado: o que diz se
+  # ha vazamento e o vivo LOGO DEPOIS de cada coleta (gcs subiu).
+  note "vivo/gcs em cada abertura: $(mem_lines | grep '^Details' | sed -E 's/.*vivo=([0-9.]+) gcs=([0-9]+)/\1@\2/' | tr '\n' ' ')"
+  note "vivo logo apos coleta: $(mem_lines | grep '^Details' | awk '{split($3,v,"="); split($4,g,"="); if (g[2] != last) {printf "%s ", v[2]; last = g[2]}}')"
+  note "tempo medio por ida e volta: $(( $(elapsed_ms) / n )) ms"
 }
 
 s_search() {
