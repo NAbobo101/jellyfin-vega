@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Image, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import {
   KeplerVideoSurfaceView,
 } from '@amazon-devices/react-native-w3cmedia';
@@ -12,7 +12,7 @@ import {
 import { useNavigation, useRoute } from '@amazon-devices/react-navigation__native';
 import { useQuery } from '@tanstack/react-query';
 
-import { fetchItem, displayLabel } from '../api/library';
+import { episodeCode, fetchItem } from '../api/library';
 import {
   planPlayback,
   reportProgress,
@@ -32,6 +32,7 @@ import { VideoHandler } from '../player/VideoHandler';
 import { SubtitleOverlay } from '../player/SubtitleOverlay';
 import { publishTime } from '../player/timeBus';
 import type { Cue } from '../player/subtitles';
+import { icons, images, type IconName } from '../assets';
 import { useSession } from '../store/session';
 import { colors, font, spacing } from '../theme';
 
@@ -499,14 +500,21 @@ export const Player = () => {
   const runtime = ticksToMs(planRef.current?.runTimeTicks ?? 0) / 1000;
   const duration = runtime || handlerRef.current?.duration || 0;
   const progress = duration > 0 ? Math.min(1, position / duration) : 0;
-  const title = item.data ? displayLabel(item.data) : '';
+  const remaining = Math.max(0, duration - position);
+
+  // Episodio: a serie em destaque e "T1 E4 · titulo" embaixo. Filme: so o nome.
+  const data = item.data;
+  const isEpisode = data?.Type === 'Episode';
+  const title = data ? (isEpisode ? (data.SeriesName ?? data.Name) : data.Name) ?? '' : '';
+  const subtitle =
+    data && isEpisode ? [episodeCode(data), data.Name].filter(Boolean).join(' · ') : null;
 
   if (error) {
     return (
-      <View style={styles.screen}>
-        <Text style={styles.errorTitle}>Nao foi possivel reproduzir</Text>
+      <View style={[styles.screen, styles.errorScreen]}>
+        <Text style={styles.errorTitle}>Não foi possível reproduzir</Text>
         <Text style={styles.errorBody}>{error}</Text>
-        <Text style={styles.hint}>Pressione Voltar.</Text>
+        <Text style={styles.errorHint}>Pressione Voltar.</Text>
       </View>
     );
   }
@@ -531,25 +539,43 @@ export const Player = () => {
 
       {buffering ? (
         <View style={styles.buffering}>
-          <ActivityIndicator size="large" color={colors.text} />
+          <ActivityIndicator size="large" color={colors.accent} />
+        </View>
+      ) : null}
+
+      {controlsVisible && paused && !buffering && !subtitleMenu ? (
+        <View style={styles.pauseBadge} pointerEvents="none">
+          <Image source={icons.pause} style={styles.pauseIcon} />
         </View>
       ) : null}
 
       {controlsVisible ? (
-        <View style={styles.controls}>
-          <Text style={styles.title} numberOfLines={1}>
-            {title}
-          </Text>
-          <View style={styles.track}>
-            <View style={[styles.trackFill, { width: `${progress * 100}%` }]} />
+        <View style={styles.controls} pointerEvents="none">
+          <Image source={images.fadePlayer} resizeMode="stretch" style={styles.controlsFade} />
+          <View style={styles.controlsBody}>
+            <Text style={styles.title} numberOfLines={1}>
+              {title}
+            </Text>
+            {subtitle ? (
+              <Text style={styles.subtitle} numberOfLines={1}>
+                {subtitle}
+              </Text>
+            ) : null}
+            <View style={styles.track}>
+              <View style={[styles.trackFill, { width: `${progress * 100}%` }]} />
+              <View style={[styles.knob, { left: `${progress * 100}%` }]} />
+            </View>
+            <View style={styles.timeRow}>
+              <Text style={styles.time}>{formatTime(position)}</Text>
+              <Text style={styles.time}>-{formatTime(remaining)}</Text>
+            </View>
+            <View style={styles.hints}>
+              <Hint icon={paused ? 'play' : 'pause'} label={paused ? 'OK continua' : 'OK pausa'} />
+              <Hint icon="rewind" label="← →  10 s" />
+              <Hint icon="subtitles" label="↑  Legendas" />
+              <Hint icon="back" label="Voltar sai" />
+            </View>
           </View>
-          <View style={styles.timeRow}>
-            <Text style={styles.time}>{formatTime(position)}</Text>
-            <Text style={styles.time}>{formatTime(duration)}</Text>
-          </View>
-          <Text style={styles.hint}>
-            {paused ? 'Pausado' : 'Reproduzindo'} · OK pausa · ← → 10s · ↑ legendas · Voltar sai
-          </Text>
         </View>
       ) : null}
 
@@ -560,32 +586,74 @@ export const Player = () => {
           onSelect={chooseSubtitle}
         />
       ) : null}
-
     </View>
   );
 };
+
+const Hint = ({ icon, label }: { icon: IconName; label: string }) => (
+  <View style={styles.hint}>
+    <Image source={icons[icon]} style={styles.hintIcon} />
+    <Text style={styles.hintText}>{label}</Text>
+  </View>
+);
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#000000' },
   // A surface fica no fundo; legendas e controles por cima.
   surface: { ...StyleSheet.absoluteFillObject, zIndex: 0 },
-  buffering: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', zIndex: 5 },
-  controls: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
+  buffering: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
     zIndex: 5,
-    paddingHorizontal: spacing.xl,
-    paddingVertical: spacing.lg,
-    backgroundColor: 'rgba(0,0,0,0.72)',
   },
-  title: { color: colors.text, fontSize: font.heading, fontWeight: '600', marginBottom: spacing.sm },
-  track: { height: 6, backgroundColor: 'rgba(255,255,255,0.25)', borderRadius: 3, overflow: 'hidden' },
-  trackFill: { height: 6, backgroundColor: colors.text },
-  timeRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: spacing.xs },
-  time: { color: colors.textDim, fontSize: font.small },
-  hint: { color: colors.textDim, fontSize: font.small, marginTop: spacing.sm },
+  pauseBadge: {
+    position: 'absolute',
+    alignSelf: 'center',
+    top: '40%',
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 5,
+  },
+  pauseIcon: { width: 34, height: 34, tintColor: '#ffffff' },
+  controls: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 200, zIndex: 5 },
+  // Degrade do transparente ao preto: os controles ficam legiveis sem tampar o
+  // filme com um retangulo.
+  controlsFade: { ...StyleSheet.absoluteFillObject, width: '100%', height: '100%' },
+  controlsBody: {
+    position: 'absolute',
+    left: spacing.xl,
+    right: spacing.xl,
+    bottom: spacing.lg,
+  },
+  title: { color: colors.text, fontSize: font.title, fontWeight: 'bold' },
+  subtitle: { color: colors.textDim, fontSize: font.body, marginTop: 2 },
+  track: {
+    height: 4,
+    marginTop: spacing.md,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.25)',
+    justifyContent: 'center',
+  },
+  trackFill: { height: 4, borderRadius: 2, backgroundColor: colors.accent },
+  knob: {
+    position: 'absolute',
+    width: 12,
+    height: 12,
+    marginLeft: -6,
+    borderRadius: 6,
+    backgroundColor: '#ffffff',
+  },
+  timeRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: spacing.sm },
+  time: { color: colors.text, fontSize: font.small, opacity: 0.85 },
+  hints: { flexDirection: 'row', marginTop: spacing.sm },
+  hint: { flexDirection: 'row', alignItems: 'center', marginRight: spacing.lg },
+  hintIcon: { width: 14, height: 14, marginRight: spacing.xs, tintColor: colors.textDim },
+  hintText: { color: colors.textDim, fontSize: font.tiny + 1 },
   subtitleLoading: {
     position: 'absolute',
     left: 0,
@@ -595,31 +663,22 @@ const styles = StyleSheet.create({
     zIndex: 3,
   },
   subtitleLoadingText: {
-    color: colors.textDim,
+    color: colors.text,
     fontSize: font.small,
     backgroundColor: 'rgba(0,0,0,0.6)',
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 4,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
     borderRadius: 4,
     overflow: 'hidden',
   },
-  menu: {
-    position: 'absolute',
-    right: spacing.xl,
-    bottom: 160,
-    zIndex: 6,
-    maxWidth: 480,
-    backgroundColor: 'rgba(0,0,0,0.9)',
-    borderRadius: 8,
-    padding: spacing.md,
-  },
-  menuTitle: {
-    color: colors.text,
+  errorScreen: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xl },
+  errorTitle: { color: colors.text, fontSize: font.title, fontWeight: 'bold' },
+  errorBody: {
+    color: colors.textDim,
     fontSize: font.body,
-    fontWeight: '600',
-    marginBottom: spacing.sm,
+    marginTop: spacing.sm,
+    textAlign: 'center',
+    maxWidth: 600,
   },
-  menuItem: { alignItems: 'flex-start', marginBottom: 2 },
-  errorTitle: { color: colors.danger, fontSize: font.heading, fontWeight: '600', padding: spacing.xl },
-  errorBody: { color: colors.text, fontSize: font.body, paddingHorizontal: spacing.xl },
+  errorHint: { color: colors.textFaint, fontSize: font.small, marginTop: spacing.lg },
 });

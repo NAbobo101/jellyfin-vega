@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Jellyfin Vega · simulador</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+      body { display: flex; align-items: center; justify-content: center; }
+      /* A tela da TV: 960 x 540 dp, ampliada para caber na janela. `zoom` (e nao
+         transform) mantem foco, rolagem e cliques nas coordenadas certas. */
+      #tv {
+        width: 960px;
+        height: 540px;
+        zoom: var(--tv-zoom, 1);
+        position: relative;
+        overflow: hidden;
+        background: #101010;
+        font-family: 'Amazon Ember', 'Segoe UI', Roboto, system-ui, sans-serif;
+      }
+      #tv > div { height: 100%; }
+      /* Sem o anel de foco do navegador: o app desenha o proprio. */
+      #tv *:focus { outline: none; }
+    </style>
+  </head>
+  <body>
+    <div id="tv"></div>
+    <script type="module" src="./main.tsx"></script>
+  </body>
+</html>

@@ -1,25 +1,38 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React from 'react';
 import {
-  InteractionManager,
+  Animated,
+  Image,
   Pressable,
   StyleSheet,
   Text,
-  View,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
 
-import { colors, spacing } from '../theme';
+import { icons, type IconName } from '../assets';
+import { useFocusScale } from '../hooks/useFocusScale';
+import { colors, font, radius, spacing } from '../theme';
 
 type Props = {
   label: string;
   onPress: () => void;
+  icon?: IconName;
   hasTVPreferredFocus?: boolean;
   /** Avisa o pai. Usado pela lista de legendas para rolar acompanhando o foco. */
   onFocus?: () => void;
   disabled?: boolean;
-  variant?: 'primary' | 'ghost';
+  /**
+   * primary: acao principal (Assistir), preenchida no acento.
+   * secondary: botao comum, vidro translucido - aparece sobre qualquer backdrop.
+   * ghost: so texto; para acoes discretas e itens de lista.
+   * tab: aba (temporadas); `selected` desenha o sublinhado.
+   */
+  variant?: 'primary' | 'secondary' | 'ghost' | 'tab';
+  selected?: boolean;
+  /** Margens e posicao do botao. */
   style?: StyleProp<ViewStyle>;
+  /** Caixa interna (a que muda de cor e cresce): alinhamento, largura minima. */
+  contentStyle?: StyleProp<ViewStyle>;
   testID?: string;
 };
 
@@ -27,33 +40,24 @@ type Props = {
  * Botao focavel. No Vega nao existe componente "focavel" pronto: um Pressable com
  * onFocus/onBlur e o padrao usado pelos proprios samples da Amazon.
  *
- * O estado de foco passa pelo InteractionManager (truque do vega-tv-interfaces-sample)
- * para nao piscar quando o usuario varre o direcional rapido - importante no Stick HD.
+ * Focado, qualquer variante vira branco com texto escuro e cresce um pouco: e o
+ * mesmo sinal em todas as telas, e e legivel sobre qualquer imagem.
  */
 export const Focusable = ({
   label,
   onPress,
+  icon,
   hasTVPreferredFocus,
   onFocus,
   disabled,
-  variant = 'primary',
+  variant = 'secondary',
+  selected,
   style,
+  contentStyle,
   testID,
 }: Props) => {
-  const [focused, setFocused] = useState(false);
-  const handle = useRef<{ cancel: () => void } | null>(null);
-
-  const handleFocus = useCallback(() => {
-    // O aviso ao pai sai na hora, fora do InteractionManager: a rolagem precisa
-    // acompanhar o direcional, e nao esperar a animacao assentar.
-    onFocus?.();
-    handle.current = InteractionManager.runAfterInteractions(() => setFocused(true));
-  }, [onFocus]);
-
-  const handleBlur = useCallback(() => {
-    handle.current?.cancel();
-    setFocused(false);
-  }, []);
+  const { focused, scale, handleFocus, handleBlur } = useFocusScale(onFocus, 1.05);
+  const textColor = focused ? colors.onFocus : disabled ? colors.textFaint : colors.text;
 
   return (
     <Pressable
@@ -64,30 +68,59 @@ export const Focusable = ({
       onFocus={handleFocus}
       onBlur={handleBlur}
       hasTVPreferredFocus={hasTVPreferredFocus}
-      style={[styles.base, styles[variant], focused && styles.focused, disabled && styles.disabled, style]}>
-      <View>
-        <Text style={[styles.label, focused && styles.labelFocused, disabled && styles.labelDisabled]}>
+      style={style}>
+      <Animated.View
+        style={[
+          styles.base,
+          styles[variant],
+          focused && styles.focused,
+          disabled && styles.disabled,
+          contentStyle,
+          { transform: [{ scale }] },
+        ]}>
+        {icon ? <Image source={icons[icon]} style={[styles.icon, { tintColor: textColor }]} /> : null}
+        <Text
+          numberOfLines={1}
+          style={[
+            styles.label,
+            variant === 'ghost' && styles.labelGhost,
+            variant === 'tab' && !selected && !focused && styles.labelTabIdle,
+            { color: variant === 'tab' && !selected && !focused ? colors.textDim : textColor },
+          ]}>
           {label}
         </Text>
-      </View>
+        {variant === 'tab' && selected && !focused ? <Animated.View style={styles.tabMark} /> : null}
+      </Animated.View>
     </Pressable>
   );
 };
 
 const styles = StyleSheet.create({
   base: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
     paddingVertical: spacing.sm,
     paddingHorizontal: spacing.lg,
-    borderRadius: 6,
-    borderWidth: 2,
-    borderColor: 'transparent',
-    alignItems: 'center',
+    borderRadius: radius.button,
   },
-  primary: { backgroundColor: colors.surface },
-  ghost: { backgroundColor: 'transparent' },
-  focused: { backgroundColor: colors.accent, borderColor: colors.focusRing },
-  disabled: { opacity: 0.4 },
-  label: { color: colors.text, fontSize: 20, fontWeight: '600' },
-  labelFocused: { color: colors.onAccent },
-  labelDisabled: { color: colors.textDim },
+  primary: { backgroundColor: colors.accent },
+  secondary: { backgroundColor: colors.glass },
+  ghost: { backgroundColor: 'transparent', paddingHorizontal: spacing.md },
+  tab: { backgroundColor: 'transparent', paddingHorizontal: spacing.md, paddingBottom: spacing.sm + 2 },
+  focused: { backgroundColor: colors.focus },
+  disabled: { opacity: 0.45 },
+  icon: { width: 18, height: 18, marginRight: spacing.sm, marginLeft: -spacing.xs },
+  label: { fontSize: font.body, fontWeight: '600' },
+  labelGhost: { fontWeight: '500' },
+  labelTabIdle: { fontWeight: '500' },
+  tabMark: {
+    position: 'absolute',
+    left: spacing.md,
+    right: spacing.md,
+    bottom: 3,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: colors.accent,
+  },
 });

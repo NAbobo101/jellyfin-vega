@@ -1,29 +1,48 @@
-import React, { useCallback } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { TVFocusGuideView } from '@amazon-devices/react-native-kepler';
-import { useNavigation } from '@amazon-devices/react-navigation__native';
-import { useQuery } from '@tanstack/react-query';
-import type { BaseItemDto } from '@jellyfin/sdk/lib/generated-client/models';
+import React, {memo, useCallback, useRef} from 'react';
+import {Image, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {useNavigation} from '@amazon-devices/react-navigation__native';
+import {useQueries, useQuery} from '@tanstack/react-query';
+import type {BaseItemDto} from '@jellyfin/sdk/lib/generated-client/models';
 
-import { fetchNextUp, fetchResume, fetchViews } from '../api/library';
-import { Focusable } from '../components/Focusable';
-import { Row } from '../components/Row';
-import { say } from '../debug/log';
-import { useFocusMemory } from '../hooks/useFocusMemory';
-import type { Nav } from '../navigation';
-import { useSession } from '../store/session';
-import { colors, font, spacing } from '../theme';
+import {images} from '../assets';
+import {backdropUrl} from '../api/images';
+import {
+  episodeCode,
+  fetchLatest,
+  fetchNextUp,
+  fetchResume,
+  fetchViews,
+  metaParts,
+} from '../api/library';
+import {Backdrop} from '../components/Backdrop';
+import {Focusable} from '../components/Focusable';
+import {Row} from '../components/Row';
+import {say} from '../debug/log';
+import {createFocusBus, useSettledItem, type FocusBus} from '../hooks/focusBus';
+import {useFocusMemory} from '../hooks/useFocusMemory';
+import type {Nav} from '../navigation';
+import {useSession} from '../store/session';
+import {colors, font, spacing} from '../theme';
 
-type Props = { onLogout: () => void };
+/** Tempo que o foco precisa ficar parado para o destaque trocar. */
+const HERO_SETTLE_MS = 350;
+/** Onde comeca a area das linhas. O destaque ocupa tudo acima. */
+const ROWS_TOP = 196;
 
-export const Home = ({ onLogout }: Props) => {
+/** Bibliotecas que ganham linha de "adicionados recentemente". */
+const LATEST_TYPES = new Set(['movies', 'tvshows']);
+
+type Props = {onLogout: () => void};
+
+export const Home = ({onLogout}: Props) => {
   const navigation = useNavigation<Nav>();
-  const userName = useSession(s => s.userName);
-  const userId = useSession(s => s.userId)!;
+  const userName = useSession((s) => s.userName);
+  const userId = useSession((s) => s.userId)!;
+  const bus = useRef(createFocusBus()).current;
 
   useFocusMemory();
 
-  const views = useQuery({ queryKey: ['views'], queryFn: fetchViews });
+  const views = useQuery({queryKey: ['views'], queryFn: fetchViews});
   const resume = useQuery({
     queryKey: ['resume', userId],
     queryFn: () => fetchResume(userId),
@@ -33,11 +52,68 @@ export const Home = ({ onLogout }: Props) => {
     queryFn: () => fetchNextUp(userId),
   });
 
+  const latestViews = (views.data ?? []).filter((v) =>
+    LATEST_TYPES.has(v.CollectionType ?? ''),
+  );
+  const latest = useQueries({
+    queries: latestViews.map((view) => ({
+      queryKey: ['latest', userId, view.Id],
+      queryFn: () => fetchLatest(userId, view.Id!),
+    })),
+  });
+
+  // --- encaixe das linhas -------------------------------------------------------
+  // A linha focada sobe sempre para o mesmo lugar, logo abaixo do destaque. Sem
+  // isso, a rolagem automatica so garante que o cartao apareca "em algum lugar":
+  // a linha seguinte ficava fora da tela e o direcional para baixo nao achava
+  // para onde ir. Com a linha encaixada no topo, a proxima sempre aparece embaixo.
+  //
+  // A posicao e medida NA HORA do encaixe, nao guardada do onLayout: as linhas
+  // chegam em momentos diferentes, e uma posicao medida antes de a linha de cima
+  // carregar fica velha (no simulador o onLayout nem dispara quando a linha so
+  // muda de lugar - medido: "proximos episodios" encaixava em y=33).
+  const scrollRef = useRef<ScrollView>(null);
+  const contentRef = useRef<View>(null);
+  const rowRefs = useRef(new Map<string, View | null>());
+  const currentRow = useRef<string | null>(null);
+
+  const snapTo = useCallback((key: string) => {
+    if (currentRow.current === key) return;
+    currentRow.current = key;
+    const node = rowRefs.current.get(key);
+    const content = contentRef.current;
+    if (!node || !content) return;
+    node.measureLayout(
+      content as any,
+      (_x, y) => {
+        say(`home: encaixa linha ${key} em y=${Math.round(y)}`);
+        scrollRef.current?.scrollTo({y, animated: true});
+      },
+      () => say(`home: falha ao medir a linha ${key}`),
+    );
+  }, []);
+
+  const rowRef = (key: string) => (node: View | null) => {
+    rowRefs.current.set(key, node);
+  };
+
   const openItem = useCallback(
     (item: BaseItemDto) => {
       if (!item.Id) return;
       say(`Home -> Details: ${item.Name} (${item.Id}) tipo=${item.Type}`);
-      navigation.navigate('Details', { id: item.Id });
+      navigation.navigate('Details', {id: item.Id});
+    },
+    [navigation],
+  );
+
+  const openView = useCallback(
+    (view: BaseItemDto) => {
+      say(`Home -> Library: ${view.Name} (${view.Id})`);
+      navigation.navigate('Library', {
+        id: view.Id!,
+        name: view.Name ?? '',
+        collectionType: view.CollectionType,
+      });
     },
     [navigation],
   );
@@ -45,74 +121,210 @@ export const Home = ({ onLogout }: Props) => {
   const loading = views.isLoading || resume.isLoading || nextUp.isLoading;
   const error = views.error ?? resume.error ?? nextUp.error;
 
-  // Exatamente um elemento inicia com foco. Dois competindo causam flicker.
-  const resumeHasItems = (resume.data?.length ?? 0) > 0;
-  const nextUpHasItems = (nextUp.data?.length ?? 0) > 0;
+  const resumeItems = resume.data ?? [];
+  const nextUpItems = nextUp.data ?? [];
+  const latestRows = latestViews.map((view, i) => ({
+    view,
+    items: latest[i]?.data ?? [],
+  }));
+
+  // Exatamente um elemento inicia com foco: o primeiro cartao da primeira linha
+  // que tiver conteudo. Dois competindo causam flicker.
+  const firstRow =
+    resumeItems.length > 0
+      ? 'resume'
+      : nextUpItems.length > 0
+      ? 'nextUp'
+      : 'views';
+
+  // Antes de o usuario mexer, o destaque mostra o item que ja nasce focado.
+  const initialHero =
+    resumeItems[0] ??
+    nextUpItems[0] ??
+    latestRows.find((r) => r.items.length)?.items[0];
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <View style={styles.header}>
-        <Text style={styles.title}>Ola, {userName || 'usuario'}</Text>
-        <Focusable label="Sair" variant="ghost" onPress={onLogout} />
+    <View style={styles.screen}>
+      <Hero bus={bus} fallback={initialHero} />
+
+      <View style={styles.header} pointerEvents="box-none">
+        <Image source={images.logo} style={styles.logo} resizeMode="contain" />
+        <View style={styles.headerRight}>
+          <Text style={styles.user}>{userName}</Text>
+          <Focusable
+            label="Sair"
+            icon="logout"
+            variant="ghost"
+            onPress={onLogout}
+          />
+        </View>
       </View>
 
-      {error ? <Text style={styles.error}>{String((error as Error).message)}</Text> : null}
-      {loading ? <Text style={styles.dim}>Carregando...</Text> : null}
+      <ScrollView
+        ref={scrollRef}
+        style={styles.rows}
+        contentContainerStyle={styles.rowsContent}
+        showsVerticalScrollIndicator={false}>
+        {/* Referencia para medir as linhas: as posicoes saem relativas a este View. */}
+        <View ref={contentRef}>
+          {error ? (
+            <Text style={styles.error}>{String((error as Error).message)}</Text>
+          ) : null}
+          {loading ? <Text style={styles.dim}>Carregando…</Text> : null}
 
-      <Row
-        title="Continuar assistindo"
-        items={resume.data ?? []}
-        onSelect={openItem}
-        preferFocus={resumeHasItems}
-      />
-      <Row
-        title="Proximos episodios"
-        items={nextUp.data ?? []}
-        onSelect={openItem}
-        preferFocus={!resumeHasItems && nextUpHasItems}
-      />
-
-      <Text style={styles.sectionTitle}>Bibliotecas</Text>
-      <TVFocusGuideView autoFocus trapFocusRight style={styles.libraries}>
-        {views.data?.map((view, index) => (
-          <Focusable
-            key={view.Id}
-            label={view.Name ?? 'Sem nome'}
-            hasTVPreferredFocus={!resumeHasItems && !nextUpHasItems && index === 0}
-            onPress={() => {
-              say(`Home -> Library: ${view.Name} (${view.Id})`);
-              navigation.navigate('Library', {
-                id: view.Id!,
-                name: view.Name ?? '',
-                collectionType: view.CollectionType,
-              });
-            }}
-            style={styles.libraryButton}
-          />
-        ))}
-      </TVFocusGuideView>
-    </ScrollView>
+          <View ref={rowRef('resume')}>
+            <Row
+              title="Continuar assistindo"
+              items={resumeItems}
+              shape="landscape"
+              rowKey="resume"
+              onRowFocus={snapTo}
+              onSelect={openItem}
+              onItemFocus={bus.publish}
+              preferFocus={firstRow === 'resume'}
+            />
+          </View>
+          <View ref={rowRef('nextUp')}>
+            <Row
+              title="Próximos episódios"
+              items={nextUpItems}
+              shape="landscape"
+              rowKey="nextUp"
+              onRowFocus={snapTo}
+              onSelect={openItem}
+              onItemFocus={bus.publish}
+              preferFocus={firstRow === 'nextUp'}
+            />
+          </View>
+          <View ref={rowRef('views')}>
+            <Row
+              title="Bibliotecas"
+              items={views.data ?? []}
+              shape="landscape"
+              rowKey="views"
+              onRowFocus={snapTo}
+              onSelect={openView}
+              preferFocus={firstRow === 'views'}
+            />
+          </View>
+          {latestRows.map(({view, items}) => (
+            <View key={view.Id} ref={rowRef(`latest:${view.Id}`)}>
+              <Row
+                title={`Adicionados em ${view.Name}`}
+                items={items}
+                rowKey={`latest:${view.Id}`}
+                onRowFocus={snapTo}
+                onSelect={openItem}
+                onItemFocus={bus.publish}
+              />
+            </View>
+          ))}
+        </View>
+      </ScrollView>
+    </View>
   );
 };
 
+/**
+ * Destaque do topo: backdrop do item focado, titulo, metadados e sinopse.
+ * Componente proprio, inscrito no canal de foco, para so ele re-renderizar a
+ * cada passo do direcional.
+ */
+const Hero = memo(
+  ({bus, fallback}: {bus: FocusBus; fallback?: BaseItemDto}) => {
+    const item = useSettledItem(bus, HERO_SETTLE_MS, fallback);
+    if (!item) return null;
+
+    const meta = metaParts(item).join('   ·   ');
+    const isEpisode = item.Type === 'Episode';
+    const title = isEpisode
+      ? [episodeCode(item), item.Name].filter(Boolean).join(' · ')
+      : item.Name;
+
+    return (
+      <>
+        <Backdrop uri={backdropUrl(item)} style={styles.backdrop} />
+        {/* Escurece a faixa do cabecalho: o nome do usuario sumia sobre backdrops claros. */}
+        <Image
+          source={images.fadeTop}
+          resizeMode="stretch"
+          style={styles.headerScrim}
+        />
+        <View style={styles.hero} pointerEvents="none">
+          {isEpisode && item.SeriesName ? (
+            <Text style={styles.heroKicker} numberOfLines={1}>
+              {item.SeriesName}
+            </Text>
+          ) : null}
+          <Text style={styles.heroTitle} numberOfLines={1}>
+            {title}
+          </Text>
+          {meta ? <Text style={styles.heroMeta}>{meta}</Text> : null}
+          {item.Overview ? (
+            <Text style={styles.heroOverview} numberOfLines={2}>
+              {item.Overview}
+            </Text>
+          ) : null}
+        </View>
+      </>
+    );
+  },
+);
+
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
-  content: { paddingHorizontal: spacing.xl, paddingVertical: spacing.lg },
+  screen: {flex: 1, backgroundColor: colors.background},
+  backdrop: {top: 0, right: 0, width: '68%', height: 330},
+  headerScrim: {position: 'absolute', top: 0, left: 0, right: 0, height: 90},
   header: {
+    position: 'absolute',
+    top: spacing.lg,
+    left: spacing.xl,
+    right: spacing.xl,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: spacing.lg,
+    zIndex: 2,
   },
-  title: { color: colors.text, fontSize: font.title, fontWeight: 'bold' },
-  sectionTitle: {
+  logo: {width: 110, height: 31},
+  headerRight: {flexDirection: 'row', alignItems: 'center'},
+  user: {
     color: colors.text,
-    fontSize: font.heading,
-    fontWeight: '600',
-    marginBottom: spacing.sm,
+    fontSize: font.small,
+    marginRight: spacing.xs,
+    opacity: 0.8,
   },
-  libraries: { flexDirection: 'row', flexWrap: 'wrap' },
-  libraryButton: { marginRight: spacing.md, marginBottom: spacing.sm, minWidth: 220 },
-  dim: { color: colors.textDim, fontSize: font.body, marginBottom: spacing.md },
-  error: { color: colors.danger, fontSize: font.body, marginBottom: spacing.md },
+  hero: {
+    position: 'absolute',
+    top: 70,
+    left: spacing.xl,
+    width: '54%',
+  },
+  heroKicker: {
+    color: colors.textDim,
+    fontSize: font.small,
+    fontWeight: '600',
+    marginBottom: 2,
+  },
+  heroTitle: {
+    color: colors.text,
+    fontSize: font.display - 2,
+    fontWeight: 'bold',
+  },
+  heroMeta: {
+    color: colors.textDim,
+    fontSize: font.small,
+    marginTop: spacing.xs,
+  },
+  heroOverview: {
+    color: colors.text,
+    fontSize: font.small,
+    lineHeight: 18,
+    marginTop: spacing.sm,
+    opacity: 0.85,
+  },
+  rows: {flex: 1, marginTop: ROWS_TOP},
+  // Folga embaixo para a ULTIMA linha tambem conseguir subir ate o topo.
+  rowsContent: {paddingHorizontal: spacing.xl, paddingBottom: 260},
+  dim: {color: colors.textDim, fontSize: font.body, marginBottom: spacing.md},
+  error: {color: colors.danger, fontSize: font.body, marginBottom: spacing.md},
 });

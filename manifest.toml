@@ -2,8 +2,10 @@ schema-version = 1
 
 [package]
 title = "Jellyfin"
-version = "0.1.0"
+version = "0.2.0"
 id = "com.jmiguel.jellyfin"
+# Icone do launcher, 512x512 (gerado por tools/render-assets).
+icon = "@image/app_icon.png"
 
 [os.version]
 min = "1.2"

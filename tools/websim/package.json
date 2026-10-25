@@ -1,0 +1,22 @@
+{
+  "name": "jellyfin-vega-websim",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sim": "vite --config websim/vite.config.ts --host 127.0.0.1"
+  },
+  "dependencies": {
+    "@jellyfin/sdk": "0.13.0",
+    "@tanstack/react-query": "^5.90.0",
+    "axios": "^1.12.0",
+    "hls.js": "^1.6.0",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "react-native-web": "^0.21.0",
+    "zustand": "^5.0.8"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.7.0",
+    "vite": "^6.3.0"
+  }
+}

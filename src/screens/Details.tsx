@@ -1,61 +1,72 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Image, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { TVFocusGuideView } from '@amazon-devices/react-native-kepler';
-import { useNavigation, useRoute } from '@amazon-devices/react-navigation__native';
-import { useQuery } from '@tanstack/react-query';
-import { BaseItemKind } from '@jellyfin/sdk/lib/generated-client/models';
-import type { BaseItemDto } from '@jellyfin/sdk/lib/generated-client/models';
-
-import { backdropUrl } from '../api/images';
+import React, {memo, useCallback, useEffect, useRef, useState} from 'react';
+import {Image, ScrollView, StyleSheet, Text, View} from 'react-native';
+import {TVFocusGuideView} from '@amazon-devices/react-native-kepler';
 import {
-  displayLabel,
+  useNavigation,
+  useRoute,
+} from '@amazon-devices/react-navigation__native';
+import {useQuery} from '@tanstack/react-query';
+import {BaseItemKind} from '@jellyfin/sdk/lib/generated-client/models';
+import type {BaseItemDto} from '@jellyfin/sdk/lib/generated-client/models';
+
+import {backdropUrl, landscapeUrl, posterUrl} from '../api/images';
+import {
+  episodeCode,
   fetchEpisodes,
   fetchItem,
   fetchSeasons,
-  ticksToMinutes,
+  fetchSeriesNextUp,
+  metaParts,
   watchedFraction,
 } from '../api/library';
-import { Focusable } from '../components/Focusable';
-import { Row } from '../components/Row';
-import { say } from '../debug/log';
-import type { Nav, ScreenRoute } from '../navigation';
-import { useSession } from '../store/session';
-import { colors, font, spacing } from '../theme';
+import {Backdrop} from '../components/Backdrop';
+import {Focusable} from '../components/Focusable';
+import {Row} from '../components/Row';
+import {say} from '../debug/log';
+import {createFocusBus, useSettledItem, type FocusBus} from '../hooks/focusBus';
+import {useFocusMemory} from '../hooks/useFocusMemory';
+import type {Nav, ScreenRoute} from '../navigation';
+import {useSession} from '../store/session';
+import {colors, font, radius, spacing} from '../theme';
+
+// Pastas, temporadas e series nao tem stream proprio: pedir PlaybackInfo para
+// elas devolve HTTP 500. So oferecer reproducao para o que de fato toca.
+const PLAYABLE: readonly BaseItemKind[] = [
+  BaseItemKind.Movie,
+  BaseItemKind.Episode,
+  BaseItemKind.Video,
+  BaseItemKind.MusicVideo,
+  BaseItemKind.Trailer,
+];
 
 export const Details = () => {
-  const [notice, setNotice] = useState<string | null>(null);
   const navigation = useNavigation<Nav>();
-  const { params } = useRoute<ScreenRoute<'Details'>>();
-  const userId = useSession(s => s.userId)!;
+  const {params} = useRoute<ScreenRoute<'Details'>>();
+  const userId = useSession((s) => s.userId)!;
+  const episodeBus = useRef(createFocusBus()).current;
+
+  // Ao voltar do Player (ou de um episodio), o foco precisa voltar para onde
+  // estava; sem isso nada fica focado e o controle para de responder.
+  useFocusMemory();
 
   const item = useQuery({
     queryKey: ['item', params.id],
     queryFn: () => fetchItem(params.id, userId),
   });
 
-  const itemRef = useRef<BaseItemDto | null>(null);
-  itemRef.current = item.data ?? null;
-
   useEffect(() => {
     say(`tela Details: id=${params.id}`);
   }, [params.id]);
 
   useEffect(() => {
-    if (item.data) say(`Details carregado: ${item.data.Name} tipo=${item.data.Type}`);
+    if (item.data)
+      say(`Details carregado: ${item.data.Name} tipo=${item.data.Type}`);
   }, [item.data]);
 
   const isSeries = item.data?.Type === BaseItemKind.Series;
-
-  // Pastas, temporadas e series nao tem stream proprio: pedir PlaybackInfo para
-  // elas devolve HTTP 500. Só oferecer reproducao para o que de fato toca.
-  const PLAYABLE: readonly BaseItemKind[] = [
-    BaseItemKind.Movie,
-    BaseItemKind.Episode,
-    BaseItemKind.Video,
-    BaseItemKind.MusicVideo,
-    BaseItemKind.Trailer,
-  ];
-  const isPlayable = item.data?.Type ? PLAYABLE.includes(item.data.Type) : false;
+  const isPlayable = item.data?.Type
+    ? PLAYABLE.includes(item.data.Type)
+    : false;
 
   const seasons = useQuery({
     queryKey: ['seasons', params.id],
@@ -70,21 +81,62 @@ export const Details = () => {
 
   const episodes = useQuery({
     queryKey: ['episodes', params.id, activeSeasonId],
-    queryFn: () => fetchEpisodes({ seriesId: params.id, seasonId: activeSeasonId!, userId }),
+    queryFn: () =>
+      fetchEpisodes({seriesId: params.id, seasonId: activeSeasonId!, userId}),
     enabled: Boolean(activeSeasonId),
+  });
+
+  // O botao "Assistir" da serie: o episodio em andamento ou o proximo nao visto.
+  const seriesNext = useQuery({
+    queryKey: ['seriesNextUp', userId, params.id],
+    queryFn: () => fetchSeriesNextUp(userId, params.id),
+    enabled: isSeries,
   });
 
   const openItem = useCallback(
     (next: BaseItemDto) => {
-      if (next.Id) navigation.push('Details', { id: next.Id });
+      if (next.Id) navigation.push('Details', {id: next.Id});
     },
     [navigation],
   );
 
+  // --- rolagem guiada pelo foco -------------------------------------------------
+  // Duas "zonas": botoes em cima, episodios embaixo. Entrar nos episodios rola a
+  // tela ate eles, com a sinopse do episodio focado inteira a vista; voltar aos
+  // botoes rola de volta ao topo. Sem isso a sinopse ficava cortada no rodape,
+  // e o controle nao tem como rolar sem mover o foco.
+  const scrollRef = useRef<ScrollView>(null);
+  const contentRef = useRef<View>(null);
+  const episodesRef = useRef<View>(null);
+  const zone = useRef<'top' | 'episodes'>('top');
+
+  const showTop = useCallback(() => {
+    if (zone.current === 'top') return;
+    zone.current = 'top';
+    scrollRef.current?.scrollTo({y: 0, animated: true});
+  }, []);
+
+  const showEpisodes = useCallback(() => {
+    if (zone.current === 'episodes') return;
+    zone.current = 'episodes';
+    const node = episodesRef.current;
+    const content = contentRef.current;
+    if (!node || !content) return;
+    node.measureLayout(
+      content as any,
+      (_x, y) =>
+        scrollRef.current?.scrollTo({
+          y: Math.max(0, y - spacing.md),
+          animated: true,
+        }),
+      () => say('details: falha ao medir os episodios'),
+    );
+  }, []);
+
   if (item.isLoading) {
     return (
       <View style={styles.screen}>
-        <Text style={styles.dim}>Carregando...</Text>
+        <Text style={styles.dim}>Carregando…</Text>
       </View>
     );
   }
@@ -93,125 +145,368 @@ export const Details = () => {
     return (
       <View style={styles.screen}>
         <Text style={styles.error}>
-          {item.error ? String((item.error as Error).message) : 'Item nao encontrado'}
+          {item.error
+            ? String((item.error as Error).message)
+            : 'Item não encontrado'}
         </Text>
       </View>
     );
   }
 
   const data = item.data;
-  const backdrop = backdropUrl(data);
-  const minutes = ticksToMinutes(data.RunTimeTicks);
+  const isEpisode = data.Type === BaseItemKind.Episode;
+  // A imagem propria de um episodio e um quadro 16:9 do video: num quadro 2:3
+  // ela sairia cortada pela metade.
+  const poster = isEpisode ? landscapeUrl(data) : posterUrl(data);
   const progress = watchedFraction(data);
   const resumable = progress > 0 && progress < 0.95;
+  const played = data.UserData?.Played === true;
 
-  const meta = [
-    data.ProductionYear ? String(data.ProductionYear) : null,
-    minutes ? `${minutes} min` : null,
-    data.OfficialRating,
-    data.Genres?.slice(0, 3).join(', ') || null,
-  ]
-    .filter(Boolean)
-    .join('  ·  ');
+  const chips = metaParts(data);
+  const genres = data.Genres?.slice(0, 3).join('  ·  ');
+  const directors = data.People?.filter((p) => p.Type === 'Director')
+    .map((p) => p.Name)
+    .filter(Boolean);
+  const cast = data.People?.filter((p) => p.Type === 'Actor')
+    .slice(0, 5)
+    .map((p) => p.Name)
+    .filter(Boolean);
+
+  // Serie: o proximo episodio pelo servidor; se ele nao tiver (nada visto ainda),
+  // o primeiro episodio da primeira temporada.
+  const onFirstSeason =
+    activeSeasonId != null && activeSeasonId === seasons.data?.[0]?.Id;
+  const seriesTarget =
+    seriesNext.data ??
+    (onFirstSeason ? episodes.data?.[0] : undefined) ??
+    undefined;
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      {backdrop ? <Image source={{ uri: backdrop }} style={styles.backdrop} resizeMode="cover" /> : null}
+    <View style={styles.screen}>
+      <Backdrop uri={backdropUrl(data)} style={styles.backdrop} />
+      {/* Backdrops claros deixavam a sinopse ilegivel: um veu leve por cima de tudo. */}
+      <View style={styles.scrim} pointerEvents="none" />
 
-      <Text style={styles.title}>{displayLabel(data)}</Text>
-      {meta ? <Text style={styles.meta}>{meta}</Text> : null}
-
-      {isPlayable ? (
-        <TVFocusGuideView autoFocus trapFocusRight style={styles.actions}>
-          <Focusable
-            label={resumable ? `Retomar (${Math.round(progress * 100)}%)` : 'Assistir'}
-            hasTVPreferredFocus
-            onPress={() => navigation.navigate('Player', { id: params.id, resume: true })}
-          />
-          {resumable ? (
-            <Focusable
-              label="Do inicio"
-              variant="ghost"
-              onPress={() => navigation.navigate('Player', { id: params.id, resume: false })}
-              style={styles.spaced}
-            />
-          ) : null}
-        </TVFocusGuideView>
-      ) : null}
-
-      {notice ? <Text style={styles.notice}>{notice}</Text> : null}
-
-      {data.Overview ? <Text style={styles.overview}>{data.Overview}</Text> : null}
-
-      {data.People?.length ? (
-        <Text style={styles.cast}>
-          Elenco: {data.People.slice(0, 6).map(p => p.Name).filter(Boolean).join(', ')}
-        </Text>
-      ) : null}
-
-      {isSeries ? (
-        <View style={styles.episodes}>
-          {seasons.isLoading ? <Text style={styles.dimInline}>Carregando temporadas...</Text> : null}
-
-          {(seasons.data?.length ?? 0) > 1 ? (
-            <TVFocusGuideView autoFocus trapFocusRight style={styles.seasonRow}>
-              {seasons.data!.map(season => (
-                <Focusable
-                  key={season.Id}
-                  label={season.Name ?? 'Temporada'}
-                  variant={season.Id === activeSeasonId ? 'primary' : 'ghost'}
-                  onPress={() => setSeasonId(season.Id ?? null)}
-                  style={styles.seasonButton}
+      <ScrollView
+        ref={scrollRef}
+        style={styles.fill}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}>
+        <View ref={contentRef}>
+          <View style={styles.top}>
+            <View
+              style={[styles.posterFrame, isEpisode && styles.posterFrameWide]}>
+              {poster ? (
+                <Image
+                  source={{uri: poster}}
+                  style={styles.poster}
+                  resizeMode="cover"
                 />
-              ))}
-            </TVFocusGuideView>
-          ) : null}
+              ) : null}
+            </View>
 
-          {episodes.isLoading ? (
-            <Text style={styles.dimInline}>Carregando episodios...</Text>
-          ) : episodes.data?.length ? (
-            <Row
-              title={
-                seasons.data?.find(x => x.Id === activeSeasonId)?.Name ?? 'Episodios'
-              }
-              items={episodes.data}
-              onSelect={openItem}
-            />
-          ) : (
-            <Text style={styles.dimInline}>Nenhum episodio nesta temporada.</Text>
-          )}
+            <View style={styles.info}>
+              {isEpisode && data.SeriesName ? (
+                <Text style={styles.kicker} numberOfLines={1}>
+                  {data.SeriesName}
+                  {episodeCode(data) ? `  ·  ${episodeCode(data)}` : ''}
+                </Text>
+              ) : null}
+              <Text style={styles.title} numberOfLines={2}>
+                {data.Name}
+              </Text>
+
+              {chips.length || played ? (
+                <View style={styles.chips}>
+                  {chips.map((c) => (
+                    <Text key={c} style={styles.chip}>
+                      {c}
+                    </Text>
+                  ))}
+                  {played ? (
+                    <Text style={[styles.chip, styles.chipAccent]}>
+                      ✓ Assistido
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
+              {genres ? <Text style={styles.genres}>{genres}</Text> : null}
+
+              {isPlayable ? (
+                <TVFocusGuideView
+                  autoFocus
+                  trapFocusRight
+                  style={styles.actions}>
+                  <Focusable
+                    label={
+                      resumable
+                        ? `Continuar · ${Math.round(progress * 100)}%`
+                        : 'Assistir'
+                    }
+                    icon="play"
+                    variant="primary"
+                    hasTVPreferredFocus
+                    onFocus={showTop}
+                    onPress={() =>
+                      navigation.navigate('Player', {
+                        id: params.id,
+                        resume: true,
+                      })
+                    }
+                  />
+                  {resumable ? (
+                    <Focusable
+                      label="Do início"
+                      icon="replay"
+                      onFocus={showTop}
+                      onPress={() =>
+                        navigation.navigate('Player', {
+                          id: params.id,
+                          resume: false,
+                        })
+                      }
+                      style={styles.spaced}
+                    />
+                  ) : null}
+                  {/* Do episodio para a serie inteira (outras temporadas). */}
+                  {isEpisode && data.SeriesId ? (
+                    <Focusable
+                      label="Ver série"
+                      icon="tv"
+                      onFocus={showTop}
+                      onPress={() =>
+                        navigation.push('Details', {id: data.SeriesId!})
+                      }
+                      style={styles.spaced}
+                    />
+                  ) : null}
+                </TVFocusGuideView>
+              ) : null}
+
+              {isSeries && seriesTarget?.Id ? (
+                <TVFocusGuideView
+                  autoFocus
+                  trapFocusRight
+                  style={styles.actions}>
+                  <Focusable
+                    label={`${
+                      watchedFraction(seriesTarget) > 0
+                        ? 'Continuar'
+                        : 'Assistir'
+                    } ${episodeCode(seriesTarget) ?? ''}`.trim()}
+                    icon="play"
+                    variant="primary"
+                    hasTVPreferredFocus
+                    onFocus={showTop}
+                    onPress={() =>
+                      navigation.navigate('Player', {
+                        id: seriesTarget.Id!,
+                        resume: true,
+                      })
+                    }
+                  />
+                </TVFocusGuideView>
+              ) : null}
+
+              {data.Overview ? (
+                <Text style={styles.overview} numberOfLines={isSeries ? 3 : 5}>
+                  {data.Overview}
+                </Text>
+              ) : null}
+
+              {directors?.length ? (
+                <Text style={styles.people} numberOfLines={1}>
+                  <Text style={styles.peopleLabel}>Direção </Text>
+                  {directors.join(', ')}
+                </Text>
+              ) : null}
+              {cast?.length ? (
+                <Text style={styles.people} numberOfLines={1}>
+                  <Text style={styles.peopleLabel}>Elenco </Text>
+                  {cast.join(', ')}
+                </Text>
+              ) : null}
+            </View>
+          </View>
+
+          {isSeries ? (
+            <View ref={episodesRef} style={styles.episodes}>
+              {seasons.isLoading ? (
+                <Text style={styles.dimInline}>Carregando temporadas…</Text>
+              ) : null}
+
+              {(seasons.data?.length ?? 0) > 1 ? (
+                <TVFocusGuideView
+                  autoFocus
+                  trapFocusRight
+                  style={styles.seasonRow}>
+                  {seasons.data!.map((season) => (
+                    <Focusable
+                      key={season.Id}
+                      label={season.Name ?? 'Temporada'}
+                      variant="tab"
+                      selected={season.Id === activeSeasonId}
+                      onFocus={showEpisodes}
+                      onPress={() => setSeasonId(season.Id ?? null)}
+                    />
+                  ))}
+                </TVFocusGuideView>
+              ) : null}
+
+              {episodes.isLoading ? (
+                <Text style={styles.dimInline}>Carregando episódios…</Text>
+              ) : episodes.data?.length ? (
+                <>
+                  <Row
+                    // Com abas, o nome da temporada ja esta na aba ativa: aqui vai a contagem.
+                    title={
+                      (seasons.data?.length ?? 0) > 1
+                        ? `${episodes.data.length} ${
+                            episodes.data.length === 1
+                              ? 'episódio'
+                              : 'episódios'
+                          }`
+                        : seasons.data?.find((x) => x.Id === activeSeasonId)
+                            ?.Name ?? 'Episódios'
+                    }
+                    items={episodes.data}
+                    shape="landscape"
+                    context="season"
+                    rowKey="episodes"
+                    onRowFocus={showEpisodes}
+                    onSelect={openItem}
+                    onItemFocus={episodeBus.publish}
+                    // Sem botao de serie (nada para tocar), o foco nasce no 1o episodio.
+                    preferFocus={!seriesTarget?.Id}
+                  />
+                  <EpisodeSynopsis
+                    bus={episodeBus}
+                    fallback={episodes.data[0]}
+                  />
+                </>
+              ) : (
+                <Text style={styles.dimInline}>
+                  Nenhum episódio nesta temporada.
+                </Text>
+              )}
+            </View>
+          ) : null}
         </View>
-      ) : null}
-    </ScrollView>
+      </ScrollView>
+    </View>
   );
 };
 
-const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
-  content: { paddingHorizontal: spacing.xl, paddingVertical: spacing.lg },
-  backdrop: {
-    width: '100%',
-    height: 220,
-    borderRadius: 8,
-    marginBottom: spacing.md,
-    backgroundColor: colors.surface,
+/** Sinopse do episodio focado, sob a linha. Inscrito no canal para nao re-renderizar a tela. */
+const EpisodeSynopsis = memo(
+  ({bus, fallback}: {bus: FocusBus; fallback?: BaseItemDto}) => {
+    const episode = useSettledItem(bus, 200, fallback);
+    if (!episode?.Overview) return null;
+    return (
+      <View style={styles.synopsis}>
+        <Text style={styles.synopsisTitle} numberOfLines={1}>
+          {episode.IndexNumber != null ? `${episode.IndexNumber}. ` : ''}
+          {episode.Name}
+        </Text>
+        <Text style={styles.synopsisBody} numberOfLines={3}>
+          {episode.Overview}
+        </Text>
+      </View>
+    );
   },
-  title: { color: colors.text, fontSize: font.title, fontWeight: 'bold' },
-  meta: { color: colors.textDim, fontSize: font.body, marginTop: spacing.xs },
-  actions: { flexDirection: 'row', alignItems: 'center', marginTop: spacing.md },
-  spaced: { marginLeft: spacing.md },
+);
+
+const POSTER_W = 150;
+const POSTER_H = 225;
+
+const styles = StyleSheet.create({
+  screen: {flex: 1, backgroundColor: colors.background},
+  fill: {flex: 1},
+  backdrop: {top: 0, right: 0, width: '72%', height: '90%'},
+  scrim: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(16,16,16,0.35)',
+  },
+  content: {
+    paddingHorizontal: spacing.xl,
+    paddingTop: spacing.xl + spacing.sm,
+    paddingBottom: spacing.xl,
+  },
+  top: {flexDirection: 'row', alignItems: 'flex-start'},
+  posterFrame: {
+    width: POSTER_W,
+    height: POSTER_H,
+    borderRadius: radius.card,
+    overflow: 'hidden',
+    backgroundColor: colors.surface,
+    marginRight: spacing.xl,
+  },
+  posterFrameWide: {width: 240, height: 135},
+  poster: {width: '100%', height: '100%'},
+  info: {flex: 1, maxWidth: 480},
+  kicker: {
+    color: colors.textDim,
+    fontSize: font.small,
+    fontWeight: '600',
+    marginBottom: 2,
+  },
+  title: {
+    color: colors.text,
+    fontSize: font.display,
+    fontWeight: 'bold',
+    lineHeight: 36,
+  },
+  chips: {flexDirection: 'row', flexWrap: 'wrap', marginTop: spacing.sm},
+  chip: {
+    color: colors.text,
+    fontSize: font.tiny + 1,
+    fontWeight: '600',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.35)',
+    borderRadius: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    marginRight: spacing.sm,
+    marginBottom: spacing.xs,
+  },
+  chipAccent: {borderColor: colors.accent, color: colors.accent},
+  genres: {color: colors.textDim, fontSize: font.small, marginTop: 2},
+  actions: {flexDirection: 'row', alignItems: 'center', marginTop: spacing.md},
+  spaced: {marginLeft: spacing.md},
   overview: {
     color: colors.text,
-    fontSize: font.body,
-    lineHeight: 26,
+    fontSize: font.small + 1,
+    lineHeight: 20,
     marginTop: spacing.md,
+    opacity: 0.9,
   },
-  cast: { color: colors.textDim, fontSize: font.small, marginTop: spacing.sm },
-  notice: { color: colors.ok, fontSize: font.body, marginTop: spacing.sm },
-  episodes: { marginTop: spacing.lg },
-  seasonRow: { flexDirection: 'row', flexWrap: 'wrap', marginBottom: spacing.md },
-  seasonButton: { marginRight: spacing.sm, marginBottom: spacing.sm },
-  dimInline: { color: colors.textDim, fontSize: font.body, marginBottom: spacing.sm },
-  dim: { color: colors.textDim, fontSize: font.body, padding: spacing.xl },
-  error: { color: colors.danger, fontSize: font.body, padding: spacing.xl },
+  people: {
+    color: colors.text,
+    fontSize: font.small,
+    marginTop: spacing.sm,
+    opacity: 0.85,
+  },
+  peopleLabel: {color: colors.textDim, fontWeight: '600'},
+  episodes: {marginTop: spacing.lg},
+  seasonRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginBottom: spacing.sm,
+    marginLeft: -spacing.md,
+  },
+  synopsis: {maxWidth: 620, marginTop: -spacing.xs},
+  synopsisTitle: {color: colors.text, fontSize: font.body, fontWeight: '600'},
+  synopsisBody: {
+    color: colors.textDim,
+    fontSize: font.small,
+    lineHeight: 18,
+    marginTop: 2,
+  },
+  dimInline: {
+    color: colors.textDim,
+    fontSize: font.body,
+    marginBottom: spacing.sm,
+  },
+  dim: {color: colors.textDim, fontSize: font.body, padding: spacing.xl},
+  error: {color: colors.danger, fontSize: font.body, padding: spacing.xl},
 });

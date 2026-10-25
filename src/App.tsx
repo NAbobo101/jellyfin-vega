@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Image, StyleSheet, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import {
   NavigationContainer,
@@ -20,8 +20,9 @@ import { Library } from './screens/Library';
 import { Login } from './screens/Login';
 import { Player } from './screens/Player';
 import { ServerSetup } from './screens/ServerSetup';
+import { images } from './assets';
 import { useSession } from './store/session';
-import { colors, font } from './theme';
+import { colors } from './theme';
 
 installGlobalErrorReporter();
 
@@ -126,7 +127,7 @@ export const App = () => {
   if (route === 'boot') {
     return (
       <View style={styles.boot}>
-        <Text style={styles.bootText}>Jellyfin</Text>
+        <Image source={images.logo} style={styles.bootLogo} resizeMode="contain" />
       </View>
     );
   }
@@ -167,5 +168,5 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  bootText: { color: colors.text, fontSize: font.title, fontWeight: 'bold' },
+  bootLogo: { width: 240, height: 69 },
 });

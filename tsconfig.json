@@ -3,4 +3,7 @@
     "compilerOptions": {
         "types": ["jest", "@amazon-devices/react-native-kepler"], // Override "jest", "react-native" from @react-native/typescript-config
     },
+    // tools/ (simulador no navegador, gerador de assets) e codigo de navegador e
+    // de Node, com dependencias proprias: fora do typecheck do app.
+    "exclude": ["node_modules", "build", "tools"],
 }

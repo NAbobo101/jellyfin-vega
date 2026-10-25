@@ -6,8 +6,8 @@ import { useNavigation, useRoute } from '@amazon-devices/react-navigation__nativ
 import { useInfiniteQuery } from '@tanstack/react-query';
 import type { BaseItemDto } from '@jellyfin/sdk/lib/generated-client/models';
 
-import { PAGE_SIZE, fetchLibraryItems } from '../api/library';
-import { Poster, POSTER_BLOCK_HEIGHT, POSTER_WIDTH } from '../components/Poster';
+import { fetchLibraryItems } from '../api/library';
+import { CARD, CARD_GAP, Poster, cardBlockHeight } from '../components/Poster';
 import type { Nav, ScreenRoute } from '../navigation';
 import { say } from '../debug/log';
 import { useFocusMemory } from '../hooks/useFocusMemory';
@@ -15,7 +15,23 @@ import { useSession } from '../store/session';
 import { colors, font, spacing } from '../theme';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
-const COLUMNS = Math.max(3, Math.floor((SCREEN_WIDTH - spacing.xl * 2) / (POSTER_WIDTH + spacing.md)));
+const COLUMNS = Math.max(
+  3,
+  Math.floor((SCREEN_WIDTH - spacing.xl * 2) / (CARD.portrait.width + CARD_GAP)),
+);
+/** Folga para o cartao focado crescer sem ser cortado pela borda da grade. */
+const FOCUS_ROOM = spacing.sm + 2;
+
+const NOUNS: Record<string, [string, string]> = {
+  movies: ['filme', 'filmes'],
+  tvshows: ['série', 'séries'],
+  boxsets: ['coleção', 'coleções'],
+};
+
+const countLabel = (total: number, collectionType?: string | null) => {
+  const [one, many] = NOUNS[collectionType ?? ''] ?? ['item', 'itens'];
+  return `${total} ${total === 1 ? one : many}`;
+};
 
 export const Library = () => {
   const navigation = useNavigation<Nav>();
@@ -41,6 +57,7 @@ export const Library = () => {
   });
 
   const items = query.data?.pages.flatMap(p => p.items) ?? [];
+  const total = query.data?.pages[0]?.total;
 
   useEffect(() => {
     say(`tela Library: ${params.name} (${params.id}) tipo=${params.collectionType}`);
@@ -89,13 +106,19 @@ export const Library = () => {
 
   return (
     <View style={styles.screen}>
-      <Text style={styles.title}>{params.name}</Text>
-      {query.isLoading ? <Text style={styles.dim}>Carregando...</Text> : null}
+      <View style={styles.header}>
+        <Text style={styles.title} numberOfLines={1}>
+          {params.name}
+        </Text>
+        {total != null ? <Text style={styles.count}>{countLabel(total, params.collectionType)}</Text> : null}
+      </View>
+
+      {query.isLoading ? <Text style={styles.dim}>Carregando…</Text> : null}
       {query.error ? (
         <Text style={styles.error}>{String((query.error as Error).message)}</Text>
       ) : null}
       {!query.isLoading && items.length === 0 ? (
-        <Text style={styles.dim}>Esta biblioteca esta vazia.</Text>
+        <Text style={styles.dim}>Esta biblioteca está vazia.</Text>
       ) : null}
 
       <TVFocusGuideView autoFocus style={styles.guide}>
@@ -105,7 +128,8 @@ export const Library = () => {
           keyExtractor={(item, index) => item.Id ?? `cell-${index}`}
           numColumns={COLUMNS}
           removeClippedSubviews={false}
-          drawDistance={POSTER_BLOCK_HEIGHT * 4}
+          drawDistance={cardBlockHeight('portrait') * 4}
+          contentContainerStyle={styles.gridContent}
           onEndReached={() => {
             if (query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage();
           }}
@@ -121,16 +145,16 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.background,
     paddingHorizontal: spacing.xl,
-    paddingTop: spacing.lg,
+    paddingTop: spacing.xl,
   },
-  title: {
-    color: colors.text,
-    fontSize: font.title,
-    fontWeight: 'bold',
-    marginBottom: spacing.md,
-  },
-  guide: { flex: 1 },
-  cell: { marginBottom: spacing.md },
+  header: { flexDirection: 'row', alignItems: 'baseline', marginBottom: spacing.xs },
+  title: { color: colors.text, fontSize: font.title + 4, fontWeight: 'bold', flexShrink: 1 },
+  count: { color: colors.textDim, fontSize: font.body, marginLeft: spacing.md },
+  // A grade sangra para a esquerda na mesma medida da folga, para a primeira
+  // coluna continuar alinhada com o titulo.
+  guide: { flex: 1, marginHorizontal: -FOCUS_ROOM },
+  gridContent: { paddingHorizontal: FOCUS_ROOM, paddingTop: FOCUS_ROOM, paddingBottom: spacing.xl },
+  cell: { marginBottom: spacing.sm },
   dim: { color: colors.textDim, fontSize: font.body, marginBottom: spacing.sm },
   error: { color: colors.danger, fontSize: font.body, marginBottom: spacing.sm },
 });

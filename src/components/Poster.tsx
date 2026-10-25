@@ -1,40 +1,55 @@
-import React, { memo, useCallback, useRef, useState } from 'react';
-import { Image, InteractionManager, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { memo, useCallback } from 'react';
+import { Animated, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { BaseItemDto } from '@jellyfin/sdk/lib/generated-client/models';
 
-import { displayLabel, watchedFraction } from '../api/library';
-import { posterUrl } from '../api/images';
-import { colors, font, spacing } from '../theme';
+import { icons } from '../assets';
+import { cardLines, watchedFraction } from '../api/library';
+import { landscapeUrl, posterUrl } from '../api/images';
+import { useFocusScale } from '../hooks/useFocusScale';
+import { colors, font, radius, spacing } from '../theme';
 
-export const POSTER_WIDTH = 150;
-export const POSTER_HEIGHT = 225; // proporcao 2:3 de capa
-export const POSTER_BLOCK_HEIGHT = POSTER_HEIGHT + 46; // + legenda
+export type CardShape = 'portrait' | 'landscape';
+
+/** Medidas em dp. Retrato e 2:3 (capa), paisagem e 16:9 (quadro do episodio, thumb). */
+export const CARD = {
+  portrait: { width: 112, height: 168 },
+  landscape: { width: 208, height: 117 },
+} as const;
+
+/** Espaco entre cartoes. Precisa absorver o crescimento do foco (7% de cada lado). */
+export const CARD_GAP = spacing.md;
+/** Duas linhas de texto sob a imagem. */
+const LABEL_HEIGHT = 38;
+
+export const cardBlockHeight = (shape: CardShape) => CARD[shape].height + spacing.sm + LABEL_HEIGHT;
 
 type Props = {
   item: BaseItemDto;
   onPress: (item: BaseItemDto) => void;
-  onFocus?: () => void;
+  /** Recebe o item, para a Home trocar o destaque sem um closure por cartao. */
+  onFocus?: (item: BaseItemDto) => void;
+  shape?: CardShape;
+  /** 'season': episodio dentro da propria serie - mostra "4. Titulo" e a duracao. */
+  context?: 'default' | 'season';
   hasTVPreferredFocus?: boolean;
 };
 
-const PosterCard = ({ item, onPress, onFocus, hasTVPreferredFocus }: Props) => {
-  const [focused, setFocused] = useState(false);
-  const interaction = useRef<{ cancel: () => void } | null>(null);
+const PosterCard = ({
+  item,
+  onPress,
+  onFocus,
+  shape = 'portrait',
+  context = 'default',
+  hasTVPreferredFocus,
+}: Props) => {
+  const notify = useCallback(() => onFocus?.(item), [onFocus, item]);
+  const { focused, scale, handleFocus, handleBlur } = useFocusScale(notify);
 
-  // Debounce do estado de foco pelo InteractionManager: sem isso a borda pisca
-  // quando o usuario varre o direcional rapido. Truque do sample da Amazon.
-  const handleFocus = useCallback(() => {
-    onFocus?.();
-    interaction.current = InteractionManager.runAfterInteractions(() => setFocused(true));
-  }, [onFocus]);
-
-  const handleBlur = useCallback(() => {
-    interaction.current?.cancel();
-    setFocused(false);
-  }, []);
-
-  const uri = posterUrl(item);
+  const size = CARD[shape];
+  const uri = shape === 'landscape' ? landscapeUrl(item) : posterUrl(item);
   const progress = watchedFraction(item);
+  const played = item.UserData?.Played === true;
+  const [title, subtitle] = cardLines(item, context);
 
   return (
     <Pressable
@@ -43,8 +58,13 @@ const PosterCard = ({ item, onPress, onFocus, hasTVPreferredFocus }: Props) => {
       onFocus={handleFocus}
       onBlur={handleBlur}
       hasTVPreferredFocus={hasTVPreferredFocus}
-      style={styles.container}>
-      <View style={[styles.art, focused && styles.artFocused]}>
+      style={{ width: size.width, marginRight: CARD_GAP }}>
+      <Animated.View
+        style={[
+          styles.art,
+          { width: size.width, height: size.height, transform: [{ scale }] },
+          focused && styles.artFocused,
+        ]}>
         {uri ? (
           <Image source={{ uri }} style={styles.image} resizeMode="cover" />
         ) : (
@@ -54,15 +74,25 @@ const PosterCard = ({ item, onPress, onFocus, hasTVPreferredFocus }: Props) => {
             </Text>
           </View>
         )}
-        {progress > 0 ? (
+        {played ? (
+          <View style={styles.badge}>
+            <Image source={icons.check} style={styles.badgeIcon} />
+          </View>
+        ) : null}
+        {progress > 0 && !played ? (
           <View style={styles.progressTrack}>
             <View style={[styles.progressFill, { width: `${progress * 100}%` }]} />
           </View>
         ) : null}
-      </View>
-      <Text style={[styles.label, focused && styles.labelFocused]} numberOfLines={2}>
-        {displayLabel(item)}
+      </Animated.View>
+      <Text style={[styles.title, focused && styles.titleFocused]} numberOfLines={1}>
+        {title}
       </Text>
+      {subtitle ? (
+        <Text style={styles.subtitle} numberOfLines={1}>
+          {subtitle}
+        </Text>
+      ) : null}
     </Pressable>
   );
 };
@@ -70,34 +100,50 @@ const PosterCard = ({ item, onPress, onFocus, hasTVPreferredFocus }: Props) => {
 export const Poster = memo(PosterCard);
 
 const styles = StyleSheet.create({
-  container: { width: POSTER_WIDTH, marginRight: spacing.md },
   art: {
-    width: POSTER_WIDTH,
-    height: POSTER_HEIGHT,
-    borderRadius: 6,
-    borderWidth: 3,
+    borderRadius: radius.card,
+    borderWidth: 2,
     borderColor: 'transparent',
     backgroundColor: colors.surface,
     overflow: 'hidden',
   },
-  artFocused: { borderColor: colors.focusRing },
+  artFocused: { borderColor: colors.focus },
   image: { width: '100%', height: '100%' },
-  placeholder: { alignItems: 'center', justifyContent: 'center', padding: spacing.xs },
+  placeholder: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: spacing.sm,
+    backgroundColor: colors.surfaceAlt,
+  },
   placeholderText: { color: colors.textDim, fontSize: font.small, textAlign: 'center' },
+  badge: {
+    position: 'absolute',
+    top: spacing.xs + 2,
+    right: spacing.xs + 2,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeIcon: { width: 14, height: 14, tintColor: '#ffffff' },
   progressTrack: {
     position: 'absolute',
     left: 0,
     right: 0,
     bottom: 0,
     height: 4,
-    backgroundColor: 'rgba(0,0,0,0.55)',
+    backgroundColor: 'rgba(0,0,0,0.6)',
   },
-  progressFill: { height: 4, backgroundColor: colors.ok },
-  label: {
+  progressFill: { height: 4, backgroundColor: colors.accent },
+  title: {
     color: colors.textDim,
     fontSize: font.small,
-    marginTop: spacing.xs,
-    lineHeight: 18,
+    fontWeight: '500',
+    marginTop: spacing.sm,
+    lineHeight: 16,
   },
-  labelFocused: { color: colors.text },
+  titleFocused: { color: colors.text },
+  subtitle: { color: colors.textFaint, fontSize: font.tiny + 1, lineHeight: 15 },
 });

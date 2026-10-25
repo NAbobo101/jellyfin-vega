@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { TextInput } from '@amazon-devices/react-native-kepler';
 import type { AuthenticationResult } from '@jellyfin/sdk/lib/generated-client/models';
 
@@ -12,6 +12,7 @@ import {
   quickConnectInitiate,
 } from '../api/auth';
 import { buildApi } from '../api/client';
+import { AuthLayout, authStyles } from '../components/AuthLayout';
 import { Focusable } from '../components/Focusable';
 import { say } from '../debug/log';
 import { useSession } from '../store/session';
@@ -126,7 +127,7 @@ export const Login = ({ onAuthenticated, onChangeServer }: Props) => {
       const status = err?.response?.status;
       const msg =
         status === 401
-          ? 'usuario ou senha invalidos'
+          ? 'usuário ou senha inválidos'
           : String(err?.message ?? err);
       say(`login por senha falhou: ${msg}`);
       setError(msg);
@@ -136,52 +137,57 @@ export const Login = ({ onAuthenticated, onChangeServer }: Props) => {
   }, [serverUrl, deviceId, username, password, finish]);
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <Text style={styles.title}>Entrar</Text>
-      <Text style={styles.server}>{serverUrl}</Text>
+    <AuthLayout title="Entrar" subtitle={serverUrl}>
       {disclaimer ? <Text style={styles.disclaimer}>{disclaimer}</Text> : null}
 
       {mode === 'quick' ? (
-        <View style={styles.block}>
+        <View>
           <Text style={styles.heading}>Quick Connect</Text>
-          {code ? (
-            <>
-              <Text style={styles.code}>{code}</Text>
-              <Text style={styles.hint}>
-                No celular ou navegador, abra o Jellyfin e va em{'\n'}
-                Configuracoes → Quick Connect, e digite este codigo.
-              </Text>
-            </>
-          ) : (
-            <Text style={styles.hint}>Gerando codigo...</Text>
-          )}
-          <View style={styles.row}>
-            <Focusable label="Gerar outro codigo" onPress={startQuickConnect} hasTVPreferredFocus />
+          <View style={styles.codeBox}>
+            {code ? (
+              <Text style={styles.code}>{code.split('').join(' ')}</Text>
+            ) : (
+              <Text style={authStyles.hint}>Gerando código…</Text>
+            )}
+          </View>
+          <Text style={authStyles.hint}>
+            1. No celular ou no navegador, abra o Jellyfin já logado.{'\n'}
+            2. Vá em Configurações → Quick Connect.{'\n'}
+            3. Digite o código acima. Esta tela entra sozinha.
+          </Text>
+          <View style={[authStyles.row, styles.actions]}>
             <Focusable
-              label="Usar usuario e senha"
+              label="Gerar outro código"
+              icon="replay"
+              onPress={startQuickConnect}
+              hasTVPreferredFocus
+            />
+            <Focusable
+              label="Usar usuário e senha"
+              icon="person"
               variant="ghost"
               onPress={() => setMode('password')}
-              style={styles.spaced}
+              style={authStyles.spaced}
             />
           </View>
         </View>
       ) : (
-        <View style={styles.block}>
-          <Text style={styles.heading}>Usuario e senha</Text>
+        <View>
+          <Text style={[styles.heading, styles.headingSpaced]}>Usuário e senha</Text>
           <TextInput
             value={username}
             onChangeText={setUsername}
-            placeholder="usuario"
-            placeholderTextColor={colors.textDim}
+            placeholder="usuário"
+            placeholderTextColor={colors.textFaint}
             autoCapitalize="none"
             autoCorrect={false}
             returnKeyType="next"
             showSoftInputOnFocus
             keyboardUiMode="half-screen"
-            auxOptions="title:Usuario do Jellyfin"
+            auxOptions="title:Usuário do Jellyfin"
             hasTVPreferredFocus
             onSubmitEditing={() => passwordRef.current?.focus()}
-            style={styles.input}
+            style={authStyles.input}
             testID="username_input"
           />
           <TextInput
@@ -189,7 +195,7 @@ export const Login = ({ onAuthenticated, onChangeServer }: Props) => {
             value={password}
             onChangeText={setPassword}
             placeholder="senha"
-            placeholderTextColor={colors.textDim}
+            placeholderTextColor={colors.textFaint}
             secureTextEntry
             autoCapitalize="none"
             autoCorrect={false}
@@ -201,12 +207,13 @@ export const Login = ({ onAuthenticated, onChangeServer }: Props) => {
               passwordRef.current?.blur();
               void submitPassword();
             }}
-            style={styles.input}
+            style={authStyles.input}
             testID="password_input"
           />
-          <View style={styles.row}>
+          <View style={authStyles.row}>
             <Focusable
-              label={busy ? 'Entrando...' : 'Entrar'}
+              label={busy ? 'Entrando…' : 'Entrar'}
+              variant="primary"
               onPress={submitPassword}
               disabled={busy || !username.trim()}
             />
@@ -214,58 +221,47 @@ export const Login = ({ onAuthenticated, onChangeServer }: Props) => {
               label="Voltar ao Quick Connect"
               variant="ghost"
               onPress={() => setMode('quick')}
-              style={styles.spaced}
+              style={authStyles.spaced}
             />
           </View>
         </View>
       )}
 
-      {error ? <Text style={styles.error}>{error}</Text> : null}
+      {error ? <Text style={authStyles.error}>{error}</Text> : null}
 
       <Focusable
         label="Trocar de servidor"
+        icon="server"
         variant="ghost"
         onPress={onChangeServer}
         style={styles.changeServer}
       />
-    </ScrollView>
+    </AuthLayout>
   );
 };
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
-  content: { paddingHorizontal: spacing.xl, paddingVertical: spacing.lg },
-  title: { color: colors.text, fontSize: font.title, fontWeight: 'bold' },
-  server: { color: colors.textDim, fontSize: font.small, marginTop: spacing.xs },
   disclaimer: {
     color: colors.textDim,
     fontSize: font.small,
     fontStyle: 'italic',
-    marginTop: spacing.sm,
+    marginBottom: spacing.md,
   },
-  block: { marginTop: spacing.lg },
   heading: { color: colors.text, fontSize: font.heading, fontWeight: '600' },
+  headingSpaced: { marginBottom: spacing.md },
+  codeBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: 64,
+    marginVertical: spacing.sm + 2,
+    borderRadius: 8,
+    backgroundColor: colors.background,
+  },
   code: {
-    color: colors.text,
-    fontSize: 64,
+    color: colors.accent,
+    fontSize: 34,
     fontWeight: 'bold',
-    letterSpacing: 8,
-    marginVertical: spacing.md,
   },
-  hint: { color: colors.textDim, fontSize: font.body, lineHeight: 26, marginBottom: spacing.md },
-  row: { flexDirection: 'row', alignItems: 'center', marginTop: spacing.sm },
-  spaced: { marginLeft: spacing.md },
-  input: {
-    backgroundColor: colors.surface,
-    color: colors.text,
-    fontSize: font.heading,
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.md,
-    borderRadius: 6,
-    borderWidth: 2,
-    borderColor: colors.surfaceAlt,
-    marginTop: spacing.sm,
-  },
-  error: { color: colors.danger, fontSize: font.body, marginTop: spacing.md },
-  changeServer: { alignSelf: 'flex-start', marginTop: spacing.xl },
+  actions: { marginTop: spacing.md },
+  changeServer: { alignSelf: 'flex-start', marginTop: spacing.sm, marginLeft: -spacing.md },
 });

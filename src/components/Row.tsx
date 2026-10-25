@@ -1,11 +1,11 @@
-import React, { useCallback } from 'react';
-import { Dimensions, StyleSheet, Text, View } from 'react-native';
-import { FlashList } from '@shopify/flash-list';
-import { TVFocusGuideView } from '@amazon-devices/react-native-kepler';
-import type { BaseItemDto } from '@jellyfin/sdk/lib/generated-client/models';
+import React, {memo, useCallback} from 'react';
+import {Dimensions, StyleSheet, Text, View} from 'react-native';
+import {FlashList} from '@shopify/flash-list';
+import {TVFocusGuideView} from '@amazon-devices/react-native-kepler';
+import type {BaseItemDto} from '@jellyfin/sdk/lib/generated-client/models';
 
-import { Poster, POSTER_BLOCK_HEIGHT } from './Poster';
-import { colors, font, spacing } from '../theme';
+import {Poster, cardBlockHeight, type CardShape} from './Poster';
+import {colors, font, spacing} from '../theme';
 
 // A tela reporta 960 dp de largura, nao 1920: o Vega desenha em escala 2x.
 const SCREEN_WIDTH = Dimensions.get('window').width;
@@ -20,36 +20,66 @@ const SCREEN_WIDTH = Dimensions.get('window').width;
  *
  * Virtualizacao e foco de TV se atrapalham; este mesmo arquivo ja precisava de
  * `removeClippedSubviews={false}` pelo mesmo motivo. As linhas aqui sao curtas
- * (12 na Home, uma temporada nos episodios), entao renderizar com folga custa
- * pouco e resolve.
+ * (12 a 16 na Home, uma temporada nos episodios), entao renderizar com folga
+ * custa pouco e resolve.
  */
 const DRAW_DISTANCE = SCREEN_WIDTH * 6;
+
+/** Folga em volta da linha para o cartao focado crescer sem ser cortado. */
+const FOCUS_ROOM = spacing.sm + 2;
 
 type Props = {
   title: string;
   items: BaseItemDto[];
   onSelect: (item: BaseItemDto) => void;
+  onItemFocus?: (item: BaseItemDto) => void;
+  /** Chamado com `rowKey` quando o foco entra na linha (a Home encaixa a linha no topo). */
+  onRowFocus?: (rowKey: string) => void;
+  rowKey?: string;
+  shape?: CardShape;
+  context?: 'default' | 'season';
   preferFocus?: boolean;
 };
 
 /**
- * Linha horizontal de posteres.
+ * Linha horizontal de cartoes.
  *
  * `TVFocusGuideView autoFocus` lembra o ultimo item focado da linha - e o unico
  * mecanismo de restauracao de foco que existe no Vega. `trapFocusRight` impede
  * que o direcional pule para outra linha ao chegar no fim desta.
  * `removeClippedSubviews={false}` e obrigatorio: itens desmontados perdem o foco.
  */
-export const Row = ({ title, items, onSelect, preferFocus }: Props) => {
+const RowView = ({
+  title,
+  items,
+  onSelect,
+  onItemFocus,
+  onRowFocus,
+  rowKey,
+  shape = 'portrait',
+  context = 'default',
+  preferFocus,
+}: Props) => {
+  const handleFocus = useCallback(
+    (item: BaseItemDto) => {
+      onItemFocus?.(item);
+      if (rowKey) onRowFocus?.(rowKey);
+    },
+    [onItemFocus, onRowFocus, rowKey],
+  );
+
   const renderItem = useCallback(
-    ({ item, index }: { item: BaseItemDto; index: number }) => (
+    ({item, index}: {item: BaseItemDto; index: number}) => (
       <Poster
         item={item}
+        shape={shape}
+        context={context}
         onPress={onSelect}
+        onFocus={handleFocus}
         hasTVPreferredFocus={preferFocus && index === 0}
       />
     ),
-    [onSelect, preferFocus],
+    [onSelect, handleFocus, shape, context, preferFocus],
   );
 
   if (items.length === 0) return null;
@@ -57,7 +87,13 @@ export const Row = ({ title, items, onSelect, preferFocus }: Props) => {
   return (
     <View style={styles.block}>
       <Text style={styles.title}>{title}</Text>
-      <TVFocusGuideView autoFocus trapFocusRight style={styles.guide}>
+      <TVFocusGuideView
+        autoFocus
+        trapFocusRight
+        style={[
+          styles.guide,
+          {height: cardBlockHeight(shape) + FOCUS_ROOM * 2},
+        ]}>
         <FlashList
           horizontal
           data={items}
@@ -66,19 +102,25 @@ export const Row = ({ title, items, onSelect, preferFocus }: Props) => {
           removeClippedSubviews={false}
           showsHorizontalScrollIndicator={false}
           drawDistance={DRAW_DISTANCE}
+          contentContainerStyle={styles.content}
         />
       </TVFocusGuideView>
     </View>
   );
 };
 
+export const Row = memo(RowView);
+
 const styles = StyleSheet.create({
-  block: { marginBottom: spacing.lg },
+  block: {marginBottom: spacing.sm},
   title: {
     color: colors.text,
     fontSize: font.heading,
     fontWeight: '600',
-    marginBottom: spacing.sm,
+    marginBottom: spacing.xs,
   },
-  guide: { height: POSTER_BLOCK_HEIGHT },
+  // A linha sangra para a esquerda na mesma medida da folga, para o primeiro
+  // cartao continuar alinhado com o titulo.
+  guide: {marginLeft: -FOCUS_ROOM, marginRight: -spacing.xl},
+  content: {paddingHorizontal: FOCUS_ROOM, paddingVertical: FOCUS_ROOM},
 });

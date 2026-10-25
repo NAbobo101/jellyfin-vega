@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { TVFocusGuideView } from '@amazon-devices/react-native-kepler';
 
+import { icons } from '../assets';
 import { Focusable } from './Focusable';
 import type { SubtitleTrack } from '../api/playback';
 import { colors, font, spacing } from '../theme';
@@ -82,9 +83,12 @@ export const SubtitleMenu = ({ tracks, current, onSelect }: Props) => {
   return (
     <View style={styles.menu}>
       <View style={styles.header}>
-        <Text style={styles.title}>Legendas</Text>
+        <View style={styles.titleRow}>
+          <Image source={icons.subtitles} style={styles.titleIcon} />
+          <Text style={styles.title}>Legendas</Text>
+        </View>
         <Text style={styles.counter}>
-          {focado + 1}/{entries.length} · pag. {pagina} de {paginas}
+          {focado + 1}/{entries.length} · pág. {pagina} de {paginas}
         </Text>
       </View>
 
@@ -98,13 +102,16 @@ export const SubtitleMenu = ({ tracks, current, onSelect }: Props) => {
         >
           {entries.map((entry, index) => (
             <View key={entry.key} style={styles.row}>
+              {/* A faixa ativa ganha o check; as outras recuam o mesmo tanto para
+                  os nomes ficarem alinhados. */}
               <Focusable
-                label={`${entry.value === current ? '● ' : ''}${entry.label}`}
+                label={entry.label}
+                icon={entry.value === current ? 'check' : undefined}
                 hasTVPreferredFocus={index === inicial}
                 variant="ghost"
                 onFocus={() => aoFocar(index)}
                 onPress={() => onSelect(entry.value)}
-                style={styles.item}
+                contentStyle={[styles.item, entry.value !== current && styles.itemIndent]}
               />
             </View>
           ))}
@@ -118,23 +125,30 @@ const styles = StyleSheet.create({
   menu: {
     position: 'absolute',
     right: spacing.xl,
-    bottom: 160,
+    bottom: 150,
     zIndex: 6,
     // A tela tem 960 dp (escala 2x), entao 520 tomava mais da metade dela.
-    width: 400,
-    backgroundColor: 'rgba(0,0,0,0.92)',
-    borderRadius: 8,
-    padding: spacing.md,
+    width: 380,
+    backgroundColor: 'rgba(20,20,20,0.94)',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
   },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'baseline',
+    alignItems: 'center',
     marginBottom: spacing.sm,
+    paddingHorizontal: spacing.xs,
   },
-  title: { color: colors.text, fontSize: font.body, fontWeight: '600' },
-  counter: { color: colors.textDim, fontSize: font.small },
+  titleRow: { flexDirection: 'row', alignItems: 'center' },
+  titleIcon: { width: 18, height: 18, marginRight: spacing.sm, tintColor: colors.accent },
+  title: { color: colors.text, fontSize: font.heading, fontWeight: '600' },
+  counter: { color: colors.textFaint, fontSize: font.tiny + 1 },
   viewport: { height: VISIBLE_ROWS * ROW_HEIGHT },
   row: { height: ROW_HEIGHT, justifyContent: 'center' },
-  item: { alignItems: 'flex-start' },
+  item: { justifyContent: 'flex-start', paddingHorizontal: spacing.md },
+  itemIndent: { paddingLeft: spacing.md + 22 },
 });

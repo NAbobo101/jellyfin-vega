@@ -72,6 +72,41 @@ vega device run-cmd --command "inputd-cli button_press KEY_DOWN"
 # KEY_UP / KEY_DOWN / KEY_LEFT / KEY_RIGHT / KEY_ENTER / KEY_BACK / KEY_FASTFORWARD / KEY_REWIND
 ```
 
+### Simulador no navegador
+
+Para mexer na interface sem a TV (ou com a TV ocupada), o mesmo app roda no Chrome do
+Windows, com o servidor de verdade:
+
+```powershell
+docker cp ubuntu-dev:/home/dev/work/tools/websim/run-windows.ps1 $env:TEMP\
+& $env:TEMP\run-windows.ps1        # abre http://127.0.0.1:5173
+```
+
+É o código de `src/` sem alteração. O Vite + react-native-web troca só os módulos do Vega,
+por shims em `tools/websim/shims/`:
+
+- **Foco**: `TVFocusGuideView`, `FocusManager`, `hasTVPreferredFocus`.
+- **Navegação**: uma pilha mínima com a mesma API.
+- **Listas e armazenamento**: FlashList vira FlatList, AsyncStorage vira localStorage.
+- **Vídeo**: o `VideoPlayer` do Vega vira um `<video>`, e o hls.js toca sobre o MSE do Chrome.
+
+O teclado faz as vezes do controle:
+
+| Tecla | Botão do controle |
+|---|---|
+| Setas | Direcional |
+| Enter | OK |
+| Esc | Voltar |
+| Espaço | Play/pause |
+| f / r | Avançar / retroceder |
+
+O direcional do simulador (`tools/websim/dpad.ts`) busca o próximo elemento por geometria,
+como o motor de foco do Vega, inclusive fora da tela.
+
+O simulador não substitui a TV. Ele não reproduz o desempenho do Stick, os codecs do aparelho
+(§ descobertas 1–3), o motor de foco nativo nem as fontes. Serve para layout e fluxo de
+navegação; desempenho e mídia se confirmam no aparelho.
+
 ### Ver a tela sem estar na frente da TV
 
 ```bash
@@ -143,6 +178,10 @@ tools/
   collector.js         coletor HTTP dos logs do app e das capturas de tela (porta 8099)
   shot.sh              captura a tela da TV
   regress.sh           regressão de navegação dirigida pelo inputd-cli
+  render-assets/       gera os PNGs (ícone, logotipo, ícones, degradês) a partir de SVG
+  websim/              simulador no navegador (Vite + react-native-web + shims do Vega)
+assets/image/
+  app_icon.png         ícone do launcher (512×512), declarado no manifest.toml
 test/
   subtitles.node.js    testes do parser de legendas (npm run test:node)
 src/
@@ -162,9 +201,25 @@ src/
     subtitles.ts       parser SRT/VTT puro
     timeBus.ts         pub/sub do currentTime
     SubtitleOverlay.tsx
-  components/          Focusable, Poster, Row, SubtitleMenu
-  hooks/useFocusMemory.ts
+  components/          Focusable, Poster (cartão 2:3 ou 16:9), Row, Backdrop, AuthLayout, SubtitleMenu
+  hooks/               useFocusMemory, useFocusScale, focusBus (item focado sem re-render da tela)
+  assets/              logotipo, ícones e degradês (PNGs brancos, pintados com tintColor)
+  theme.ts             cores, espaçamento e tipografia em dp
   screens/             ServerSetup, Login, Home, Library, Details, Player
 ```
 
 Toda chamada ao servidor passa por `src/api/`, então trocar a versão do SDK é uma mudança local.
+
+## Interface
+
+- **Identidade do Jellyfin**: fundo `#101010`, acento azul `#00A4DC`, roxo `#AA5CC3` no logotipo.
+- **Foco**: o elemento focado fica branco e cresce 5–7%. É o mesmo sinal em toda tela e se lê
+  sobre qualquer imagem.
+- **Degradês e ícones são PNGs** gerados por `tools/render-assets/setup.sh`. Não há garantia de
+  `react-native-linear-gradient` ou de fonte de ícones no Vega, e um PNG pintado com
+  `tintColor` funciona em qualquer caso.
+- O destaque da Home e a sinopse do episódio seguem o foco por um canal próprio
+  (`hooks/focusBus.ts`), com espera de ~350 ms: varrer uma linha no direcional não baixa um
+  backdrop por cartão nem re-renderiza a tela.
+
+O logotipo e o ícone vêm dos vetores oficiais do Jellyfin (arte sob CC BY-SA 4.0).
