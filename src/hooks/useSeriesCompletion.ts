@@ -15,6 +15,11 @@ const BANNER_MS = 6000;
  * completar. O app nao sabe se a serie e do catalogo - o servidor decide:
  * 422 e serie local (silencio), 202 comecou a pesquisar o que falta.
  *
+ * A consulta para quando o servidor diz que acabou (`estado` "pronto" ou
+ * "erro"), em 20 min, ou quando a tela fecha. Cada vez que `encontrados` cresce,
+ * recarrega temporadas e episodios e mostra a faixa. Sem o `estado`, uma serie
+ * a que nao faltava nada era consultada a cada 4 s pelos 20 min inteiros.
+ *
  * Uma chamada por abertura de pagina, nunca em loop: o efeito depende so do id,
  * e voltar do Player nao remonta a tela. O servidor so pesquisa de novo a mesma
  * serie a cada 7 dias.
@@ -52,22 +57,27 @@ export const useSeriesCompletion = (series: BaseItemDto | undefined, userId: str
       polling = true;
       const t0 = Date.now();
       let polls = 0;
+      let shown = 0;
       while (alive && Date.now() - t0 < DEADLINE_MS) {
         await new Promise<void>(resolve => {
           timer = setTimeout(resolve, POLL_MS);
         });
         if (!alive) return;
         try {
-          const { encontrados } = await fetchSeriesCompletion(String(tvdb));
+          const { encontrados, estado, detalhe } = await fetchSeriesCompletion(String(tvdb));
           polls++;
           if (!alive) return;
-          if (typeof encontrados === 'number' && encontrados > 0) {
-            polling = false;
+          if (typeof encontrados === 'number' && encontrados > shown) {
+            shown = encontrados;
             say(`completar: ${encontrados} episodios novos apos ${polls} consultas`);
             void queryClient.invalidateQueries({ queryKey: ['seasons', seriesId] });
             void queryClient.invalidateQueries({ queryKey: ['episodes', seriesId] });
             void queryClient.invalidateQueries({ queryKey: ['seriesNextUp', userId, seriesId] });
             setFound(encontrados);
+          }
+          if (estado === 'pronto' || estado === 'erro') {
+            polling = false;
+            say(`completar: ${estado} apos ${polls} consultas, ${encontrados ?? 0} novos (${detalhe ?? '-'})`);
             return;
           }
         } catch (err) {
