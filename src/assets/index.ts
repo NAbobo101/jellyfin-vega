@@ -24,6 +24,11 @@ export const icons = {
   chevronLeft: require('./icons/chevronLeft.png'),
   chevronRight: require('./icons/chevronRight.png'),
   fullscreen: require('./icons/fullscreen.png'),
+  search: require('./icons/search.png'),
+  sort: require('./icons/sort.png'),
+  filter: require('./icons/filter.png'),
+  tag: require('./icons/tag.png'),
+  close: require('./icons/close.png'),
 };
 
 export type IconName = keyof typeof icons;

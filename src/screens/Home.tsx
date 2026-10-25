@@ -169,6 +169,12 @@ export const Home = ({onLogout}: Props) => {
           <View style={styles.headerRight}>
             <Text style={styles.user}>{userName}</Text>
             <Focusable
+              label="Buscar"
+              icon="search"
+              variant="ghost"
+              onPress={() => navigation.navigate('Search')}
+            />
+            <Focusable
               label="Configurações"
               icon="settings"
               variant="ghost"
