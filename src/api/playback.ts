@@ -63,6 +63,12 @@ export type PlaybackPlan = {
   subtitles: SubtitleTrack[];
   /** Escolhida pelo servidor pelas preferencias do usuario; null = sem legenda. */
   defaultSubtitleIndex: number | null;
+  /**
+   * Faixa de audio que o transcode usa: a padrao da fonte (e a que o servidor poe
+   * na TranscodingUrl quando o pedido nao escolhe outra). Vai em todo relatorio -
+   * sem ela o /Sessions mostrava AudioStreamIndex vazio.
+   */
+  audioStreamIndex: number | null;
 };
 
 // O Jellyfin serve a legenda no formato pedido na EXTENSAO da rota
@@ -272,10 +278,18 @@ export const planPlayback = async (params: {
       // Os motivos vem na propria TranscodingUrl, que e onde o log do servidor os le.
       `motivos=${decodeURIComponent(/[?&]TranscodeReasons=([^&]*)/.exec(url)?.[1] ?? '-')}`,
   );
+  const audioStreamIndex =
+    source.DefaultAudioStreamIndex ??
+    source.MediaStreams?.find((s: MediaStream) => s.Type === 'Audio')?.Index ??
+    null;
+
   return {
     url,
     kind: isHls ? 'hls' : 'direct',
-    playMethod: source.SupportsDirectStream ? PlayMethod.DirectStream : PlayMethod.Transcode,
+    // Sempre Transcode: so tocamos a TranscodingUrl. Mandar DirectStream fazia o
+    // servidor apagar o TranscodingInfo da sessao (SessionManager limpa quando
+    // PlayMethod != Transcode) enquanto o ffmpeg seguia rodando.
+    playMethod: PlayMethod.Transcode,
     playSessionId,
     mediaSourceId: source.Id ?? params.itemId,
     container: source.TranscodingContainer ?? 'ts',
@@ -283,6 +297,7 @@ export const planPlayback = async (params: {
     startPositionTicks,
     subtitles,
     defaultSubtitleIndex,
+    audioStreamIndex,
   };
 };
 
@@ -329,6 +344,7 @@ const commonInfo = ({ itemId, plan, positionMs, paused, subtitleStreamIndex }: R
   IsPaused: paused ?? false,
   IsMuted: false,
   CanSeek: true,
+  AudioStreamIndex: plan.audioStreamIndex ?? undefined,
   // -1 = sem legenda, como o jellyfin-web manda.
   SubtitleStreamIndex: subtitleStreamIndex ?? -1,
 });
@@ -345,6 +361,11 @@ export const reportProgress = async (params: ReportBase) => {
   });
 };
 
+/**
+ * O PlaybackStopInfo do servidor so tem item, fonte, sessao de play e posicao:
+ * PlayMethod, faixas e pausa nao existem nele (MediaBrowser.Model/Session/
+ * PlaybackStopInfo.cs). O estado completo vai no Playing e nos Progress.
+ */
 export const reportStopped = async (params: ReportBase) => {
   const api = getApi();
   await getPlaystateApi(api).reportPlaybackStopped({

@@ -385,16 +385,6 @@ export const Player = () => {
         // filme anterior ate o primeiro timeupdate.
         publishTime(positionRef.current);
 
-        // Playing JA, antes do primeiro segmento: num item do catalogo a espera
-        // pode passar de um minuto, e e por /Sessions que o servidor sabe que ha
-        // alguem assistindo.
-        stoppedRef.current = false;
-        void reportStart({
-          itemId: params.id,
-          plan,
-          positionMs: positionRef.current * 1000,
-        }).catch(() => {});
-
         setTracks(plan.subtitles);
         // Legenda padrao: a que o SERVIDOR escolheu pelas preferencias do usuario
         // (SubtitleMode, SubtitleLanguagePreference). So na abertura - numa
@@ -402,6 +392,18 @@ export const Player = () => {
         if (subtitleStreamIndex === undefined && plan.defaultSubtitleIndex != null) {
           applySubtitleRef.current?.(plan.defaultSubtitleIndex, plan.subtitles);
         }
+
+        // Playing JA, antes do primeiro segmento: num item do catalogo a espera
+        // pode passar de um minuto, e e por /Sessions que o servidor sabe que ha
+        // alguem assistindo. Depois da legenda padrao, para o Playing ja levar o
+        // indice dela - antes saia -1 ate o primeiro Progress.
+        stoppedRef.current = false;
+        void reportStart({
+          itemId: params.id,
+          plan,
+          positionMs: positionRef.current * 1000,
+          subtitleStreamIndex: subtitleStreamRef.current,
+        }).catch(() => {});
 
         const handler = new VideoHandler(plan, {
           onReady: () => !cancelledRef.current && setReady(true),

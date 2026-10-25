@@ -1,6 +1,11 @@
+import { getSessionApi } from '@jellyfin/sdk/lib/utils/api/session-api';
 import { getUserApi } from '@jellyfin/sdk/lib/utils/api/user-api';
 import type { Api } from '@jellyfin/sdk';
-import type { AuthenticationResult } from '@jellyfin/sdk/lib/generated-client/models';
+import {
+  GeneralCommandType,
+  MediaType,
+  type AuthenticationResult,
+} from '@jellyfin/sdk/lib/generated-client/models';
 
 import { CLIENT_NAME, CLIENT_VERSION, DEVICE_NAME } from './client';
 import { say } from '../debug/log';
@@ -62,6 +67,31 @@ export const fetchLoginDisclaimer = async (serverUrl: string): Promise<string | 
   } catch {
     return null;
   }
+};
+
+/**
+ * Diz ao servidor o que esta sessao toca e quais comandos aceita. Sem isto o
+ * /Sessions mostrava PlayableMediaTypes e SupportedCommands vazios.
+ *
+ * O servidor guarda as capacidades POR SESSAO e so em memoria, entao vai a cada
+ * abertura com token (sessao restaurada ou login novo), nao so no login.
+ *
+ * Os comandos ainda nao sao executados: eles chegam por WebSocket, que o app nao
+ * abre. Sem esse canal o servidor mantem SupportsRemoteControl = false
+ * (SessionInfo.cs) e nao oferece controle remoto desta sessao a ninguem.
+ */
+export const postCapabilities = async (api: Api) => {
+  await getSessionApi(api).postFullCapabilities({
+    clientCapabilitiesDto: {
+      PlayableMediaTypes: [MediaType.Video, MediaType.Audio],
+      SupportedCommands: [
+        GeneralCommandType.DisplayMessage,
+        GeneralCommandType.SetSubtitleStreamIndex,
+        GeneralCommandType.SetAudioStreamIndex,
+      ],
+      SupportsMediaControl: true,
+    },
+  });
 };
 
 // --- Login por usuario e senha -------------------------------------------------
