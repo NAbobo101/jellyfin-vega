@@ -66,6 +66,12 @@ export const Search = () => {
     [results.data],
   );
 
+  // Quais linhas apareceram: os testes decidem por aqui quantas vezes descer.
+  useEffect(() => {
+    if (!results.data) return;
+    say(`Busca linhas: ${groups.map(g => `${g.type === BaseItemKind.Series ? 'Series' : g.label}=${g.items.length}`).join(' ') || 'nenhuma'}`);
+  }, [results.data, groups]);
+
   const openItem = useCallback(
     (item: BaseItemDto) => {
       if (!item.Id) return;
