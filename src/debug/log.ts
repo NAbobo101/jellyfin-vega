@@ -10,13 +10,24 @@
 
 const COLLECTOR = 'http://127.0.0.1:8099/';
 
+/**
+ * Em uso normal nao ha coletor, e cada say() virava um pedido HTTP que falha - um
+ * a cada 10 s so com o player aberto. Depois de uma falha, o envio para por este
+ * tempo: sem coletor sobra um pedido a cada 15 s; com o coletor de pe nada muda.
+ */
+const COLLECTOR_RETRY_MS = 15_000;
+let collectorPausedUntil = 0;
+
 export const say = (msg: string) => {
+  console.log(`[jf] ${msg}`);
+  if (Date.now() < collectorPausedUntil) return;
   try {
-    void fetch(`${COLLECTOR}?m=${encodeURIComponent(msg)}`).catch(() => {});
+    void fetch(`${COLLECTOR}?m=${encodeURIComponent(msg)}`).catch(() => {
+      collectorPausedUntil = Date.now() + COLLECTOR_RETRY_MS;
+    });
   } catch {
     // best-effort: o coletor pode nao estar de pe
   }
-  console.log(`[jf] ${msg}`);
 };
 
 /**
