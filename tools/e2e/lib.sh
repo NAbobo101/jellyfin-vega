@@ -93,7 +93,22 @@ expect_count() { # expect_count "descricao" "regex" min max
   fi
 }
 note() { report "  ..    $*"; }
-scenario() { report ""; report "== $1  ($(date -u +%T) UTC)"; mark; }
+SCEN_MARK=0
+since_scenario() { log_lines | tail -n +$((SCEN_MARK + 1)); }
+# Atraso da thread de JS durante o cenario inteiro (monitor do app, so no desenvolvimento).
+note_jank() {
+  local n pio
+  n=$(since_scenario | grep -ac 'jank:')
+  pior=$(since_scenario | grep -aoE 'travou [0-9]+ ms' | awk '{print $2}' | sort -n | tail -1)
+  note "atraso de JS: $n janela(s) de 10 s acima de 150 ms${pior:+, pior $pior ms}"
+}
+scenario() {
+  [ "$SCEN_MARK" -gt 0 ] && note_jank
+  report ""
+  report "== $1  ($(date -u +%T) UTC)"
+  mark
+  SCEN_MARK=$STEP_MARK
+}
 
 # --- navegacao segura ---------------------------------------------------------------
 # Cabecalho da Home, da esquerda para a direita: Buscar, Configuracoes, Sair.
@@ -175,9 +190,14 @@ lib_index() { case "$1" in Buscar | "campo de busca") echo 0 ;; Ordem) echo 1 ;;
 lib_bar_to() {
   local alvo="$1" n=0 foco=""
   mark
+  # Se o foco ja esta na barra, cima nao muda nada e nao gera log: entao tenta
+  # tambem direita e esquerda (na barra, sempre geram "library: foco ...").
   while [ -z "$foco" ] && [ "$n" -lt 3 ]; do
-    key KEY_UP 1.3
-    foco=$(lib_focus)
+    for k in KEY_UP KEY_RIGHT KEY_LEFT; do
+      key "$k" 1.3
+      foco=$(lib_focus)
+      [ -n "$foco" ] && break
+    done
     n=$((n + 1))
   done
   [ -z "$foco" ] && return 1

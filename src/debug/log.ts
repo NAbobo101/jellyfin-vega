@@ -17,17 +17,53 @@ const COLLECTOR = 'http://127.0.0.1:8099/';
  */
 const COLLECTOR_RETRY_MS = 15_000;
 let collectorPausedUntil = 0;
+let lagMonitorStarted = false;
 
 export const say = (msg: string) => {
   console.log(`[jf] ${msg}`);
   if (Date.now() < collectorPausedUntil) return;
   try {
-    void fetch(`${COLLECTOR}?m=${encodeURIComponent(msg)}`).catch(() => {
-      collectorPausedUntil = Date.now() + COLLECTOR_RETRY_MS;
-    });
+    void fetch(`${COLLECTOR}?m=${encodeURIComponent(msg)}`)
+      .then(() => {
+        // Coletor de pe = desenvolvimento: so entao vale medir atraso de JS.
+        if (!lagMonitorStarted) startLagMonitor();
+      })
+      .catch(() => {
+        collectorPausedUntil = Date.now() + COLLECTOR_RETRY_MS;
+      });
   } catch {
     // best-effort: o coletor pode nao estar de pe
   }
+};
+
+/**
+ * Mede quanto a thread de JS fica travada: um timer de 250 ms anota o proprio
+ * atraso, e a cada 10 s o pior atraso vai ao log (so se passar de 150 ms). Num
+ * Stick HD e esta a medida de "pesado" que importa - o direcional atrasa quando a
+ * thread de JS esta ocupada renderizando.
+ *
+ * So liga quando o coletor responde (desenvolvimento e testes); em uso normal
+ * nunca e iniciado e nao custa nada.
+ */
+const LAG_TICK_MS = 250;
+const LAG_WINDOW_MS = 10_000;
+const LAG_REPORT_MS = 150;
+
+const startLagMonitor = () => {
+  lagMonitorStarted = true;
+  let expected = Date.now() + LAG_TICK_MS;
+  let windowStart = Date.now();
+  let maxLag = 0;
+  setInterval(() => {
+    const now = Date.now();
+    maxLag = Math.max(maxLag, now - expected);
+    expected = now + LAG_TICK_MS;
+    if (now - windowStart >= LAG_WINDOW_MS) {
+      if (maxLag >= LAG_REPORT_MS) say(`jank: thread de JS travou ${maxLag} ms (pior dos ultimos 10 s)`);
+      maxLag = 0;
+      windowStart = now;
+    }
+  }, LAG_TICK_MS);
 };
 
 /**
