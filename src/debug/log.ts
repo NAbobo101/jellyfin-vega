@@ -56,17 +56,29 @@ const startLagMonitor = () => {
   let expected = Date.now() + LAG_TICK_MS;
   let windowStart = Date.now();
   let maxLag = 0;
+  // Tempo acumulado de coleta de lixo do Hermes: separa travamento do app de pausa do GC.
+  const gcSeconds = () => {
+    try {
+      return Number((globalThis as any).HermesInternal?.getInstrumentedStats?.()?.js_gcTime ?? 0);
+    } catch {
+      return 0;
+    }
+  };
+  let lastGc = gcSeconds();
   setInterval(() => {
     const now = Date.now();
     const lag = now - expected;
     expected = now + LAG_TICK_MS;
+    const gcNow = gcSeconds();
+    const gcMs = Math.round((gcNow - lastGc) * 1000);
+    lastGc = gcNow;
     if (ignoreNextLag) {
       ignoreNextLag = false;
       return;
     }
     maxLag = Math.max(maxLag, lag);
     // Travamento grande vai na hora, para cruzar com o que o app fazia.
-    if (lag >= LAG_SPIKE_MS) say(`jank: pico de ${lag} ms`);
+    if (lag >= LAG_SPIKE_MS) say(`jank: pico de ${lag} ms (coleta de lixo: ${gcMs} ms)`);
     if (now - windowStart >= LAG_WINDOW_MS) {
       if (maxLag >= LAG_REPORT_MS) say(`jank: thread de JS travou ${maxLag} ms (pior dos ultimos 10 s)`);
       maxLag = 0;
