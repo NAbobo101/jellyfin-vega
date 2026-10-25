@@ -20,6 +20,10 @@ export const icons = {
   server: require('./icons/server.png'),
   person: require('./icons/person.png'),
   tv: require('./icons/tv.png'),
+  settings: require('./icons/settings.png'),
+  chevronLeft: require('./icons/chevronLeft.png'),
+  chevronRight: require('./icons/chevronRight.png'),
+  fullscreen: require('./icons/fullscreen.png'),
 };
 
 export type IconName = keyof typeof icons;

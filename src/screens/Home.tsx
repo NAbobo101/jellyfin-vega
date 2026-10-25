@@ -169,6 +169,12 @@ export const Home = ({onLogout}: Props) => {
           <View style={styles.headerRight}>
             <Text style={styles.user}>{userName}</Text>
             <Focusable
+              label="Configurações"
+              icon="settings"
+              variant="ghost"
+              onPress={() => navigation.navigate('Settings')}
+            />
+            <Focusable
               label="Sair"
               icon="logout"
               variant="ghost"
@@ -312,7 +318,8 @@ const styles = StyleSheet.create({
   user: {
     color: colors.text,
     fontSize: font.small,
-    marginRight: spacing.xs,
+    // Folga para o botao vizinho crescer no foco sem encostar no nome.
+    marginRight: spacing.md,
     opacity: 0.8,
   },
   hero: {

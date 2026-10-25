@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
+import { useSubtitleAppearance, type SubtitleAppearance } from '../store/subtitleAppearance';
 import { cueAt, type Cue } from './subtitles';
 import { subscribeTime } from './timeBus';
 
@@ -22,6 +23,7 @@ import { subscribeTime } from './timeBus';
  */
 export const SubtitleOverlay = ({ cues, delay = 0 }: { cues: Cue[]; delay?: number }) => {
   const [text, setText] = useState<string | null>(null);
+  const look = useSubtitleAppearance();
 
   useEffect(() => {
     if (cues.length === 0) {
@@ -40,12 +42,54 @@ export const SubtitleOverlay = ({ cues, delay = 0 }: { cues: Cue[]; delay?: numb
 
   if (!text) return null;
 
-  return (
-    <View style={styles.area} pointerEvents="none">
-      <Text style={styles.text}>{text}</Text>
-    </View>
-  );
+  return <SubtitleText text={text} look={look} />;
 };
+
+/**
+ * O texto da legenda com a aparencia escolhida. Usado pelo player (escala 1) e
+ * pela previa de Configuracoes (escala da miniatura): o mesmo componente nos dois
+ * lugares garante que a previa mostre exatamente o que o filme vai mostrar.
+ *
+ * `scale`: tudo - fonte, margens, posicao - encolhe junto, para a miniatura ser
+ * a tela da TV em proporcao.
+ */
+export const SubtitleText = ({
+  text,
+  look,
+  scale = 1,
+}: {
+  text: string;
+  look: SubtitleAppearance;
+  scale?: number;
+}) => (
+  <View
+    style={[styles.area, { bottom: look.bottom * scale, paddingHorizontal: 80 * scale }]}
+    pointerEvents="none"
+  >
+    <Text
+      style={[
+        styles.text,
+        {
+          color: look.color,
+          fontSize: look.size * scale,
+          lineHeight: Math.round(look.size * 1.33) * scale,
+          fontWeight: look.bold ? 'bold' : 'normal',
+          backgroundColor: look.background > 0 ? `rgba(0,0,0,${look.background})` : 'transparent',
+          paddingHorizontal: Math.round(look.size * 0.5) * scale,
+          paddingVertical: 4 * scale,
+          borderRadius: 4 * scale,
+        },
+        look.shadow && {
+          textShadowColor: 'rgba(0,0,0,0.95)',
+          textShadowOffset: { width: 2 * scale, height: 2 * scale },
+          textShadowRadius: 4 * scale,
+        },
+      ]}
+    >
+      {text}
+    </Text>
+  </View>
+);
 
 const styles = StyleSheet.create({
   // Ancorada embaixo, acima de onde os controles aparecem.
@@ -53,21 +97,12 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 0,
     right: 0,
-    bottom: 90,
     alignItems: 'center',
-    paddingHorizontal: 80,
     zIndex: 3,
   },
+  // Cor, tamanho, fundo e sombra vem da aparencia escolhida em Configuracoes.
   text: {
-    color: '#ffffff',
-    fontSize: 30,
-    lineHeight: 40,
     textAlign: 'center',
-    // Sem sombra o texto claro some em cena clara; o Vega nao expoe contorno.
-    backgroundColor: 'rgba(0, 0, 0, 0.6)',
-    paddingHorizontal: 16,
-    paddingVertical: 4,
     overflow: 'hidden',
-    borderRadius: 4,
   },
 });

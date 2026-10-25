@@ -6,6 +6,7 @@ export type RootStackParamList = {
   Library: { id: string; name: string; collectionType?: string | null };
   Details: { id: string };
   Player: { id: string; resume: boolean };
+  Settings: undefined;
 };
 
 export type Nav = StackNavigationProp<RootStackParamList>;
