@@ -36,7 +36,9 @@ export const SUBTITLE_SETTINGS: SettingDef[] = [
   {
     key: 'size',
     label: 'Tamanho',
+    // Degraus de 6 dp, do menor ao maior.
     options: [
+      { value: 18, label: 'Muito pequeno' },
       { value: 24, label: 'Pequeno' },
       { value: 30, label: 'Normal' },
       { value: 36, label: 'Grande' },
