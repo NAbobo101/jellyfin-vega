@@ -141,6 +141,62 @@ s_search() {
   expect_not "nenhum erro de JS" "GLOBAL (FATAL|ERRO)"
 }
 
+s_ondemand() {
+  scenario "Busca fora da biblioteca: secao, detalhes de filme e de serie, Voltar (nada e pedido)"
+  restart_app
+  wait_for "Home pronta" 40
+  if ! header_to Buscar; then fail "nao achou o botao Buscar no cabecalho"; return; fi
+  enter 3
+  expect "abriu a busca" "tela Search" 10
+  type_text "tropa" 4
+  key KEY_BACK 2.5
+  expect "secao sob demanda" "Busca sob demanda: [0-9]+ cartoes" 30
+  local linhas sd n
+  linhas=$(since_mark | grep -a 'Busca linhas:' | tail -1)
+  sd=$(since_mark | grep -a 'Busca sob demanda:' | tail -1)
+  note "${linhas#*Busca }"
+  note "${sd#*Busca }"
+  note "$(since_mark | grep -ao "sobdemanda: buscar 'tropa' [0-9]* cartoes em [0-9]* ms" | tail -1)"
+  shot sobdemanda-busca
+  # Uma descida por linha da biblioteca e mais uma para a secao.
+  n=$(echo "$linhas" | grep -o '=[0-9]*' | wc -l)
+  mark
+  for _ in $(seq 0 "$n"); do key KEY_DOWN 1.5; done
+  expect "foco no 1o cartao da secao" "busca: foco sob demanda 0 " 5
+  enter 4
+  expect "abriu detalhes sob demanda" "tela OnDemand: imdb=tt[0-9]+" 10
+  expect "detalhes carregaram" "OnDemand carregado" 20
+  sleep 2
+  shot sobdemanda-detalhes
+  expect_not "nada foi pedido" "sobdemanda: pedir"
+  expect_not "nada tocou" "playback:"
+  mark
+  key KEY_BACK 2
+  expect "Voltar fecha os detalhes" "foco: busca restaurando|busca: foco sob demanda" 6
+  if echo "$sd" | grep -q 'series=[1-9]'; then
+    local achou=0
+    for _ in $(seq 1 24); do
+      mark
+      key KEY_RIGHT 1.3
+      if since_mark | grep -aq 'busca: foco sob demanda [0-9]* serie'; then achou=1; break; fi
+    done
+    if [ "$achou" = 1 ]; then
+      mark
+      enter 4
+      expect "abriu serie sob demanda" "tela OnDemand: imdb=tt[0-9]+ tipo=serie" 10
+      expect "temporadas e episodios" "OnDemand carregado: .* temporadas=[0-9]+ episodios=[0-9]+" 20
+      sleep 2
+      shot sobdemanda-serie
+      expect_not "nada foi pedido" "sobdemanda: pedir"
+      key KEY_BACK 2
+    else
+      fail "nao achou o cartao da serie"
+    fi
+  fi
+  expect_not "nenhum erro de JS" "GLOBAL (FATAL|ERRO)"
+  key KEY_BACK 2
+}
+
 s_series() {
   scenario "Detalhes de serie: temporadas e episodios"
   restart_app
@@ -159,6 +215,10 @@ s_series() {
   echo "$linhas" | grep -q 'Filmes=' && key KEY_DOWN 2
   enter 4
   expect "abriu uma serie" "Details carregado: .* tipo=Series" 15
+  sleep 3
+  # Toda serie aberta pede ao servidor sob demanda o que falta - UMA vez por abertura.
+  expect_count "completar chamado uma vez" "completar: (422|202|HTTP)" 1 1
+  note "$(since_mark | grep -ao 'completar: [^,]*' | head -1)"
   keys KEY_DOWN 2 2
   keys KEY_RIGHT 10 2
   shot serie-episodios
@@ -252,12 +312,13 @@ s_final() {
   note "respostas 401: $(log_lines | grep -acE 'HTTP 401|sessao expirada')"
   note "teclas nao tratadas: $(log_lines | grep -ac 'tecla nao tratada')"
   note "erros de hls: $(log_lines | grep -ac 'hls: ERRO') (fatais: $(log_lines | grep -ac 'fatal=true'))"
+  note "pedidos sob demanda (POST pedir): $(log_lines | grep -ac 'sobdemanda: pedir')"
   note "PlaybackInfo pedidos: $(log_lines | grep -ac 'PlaybackInfo respondeu') (itens: $(log_lines | grep -aoE 'tela Details: id=[0-9a-f]+' | sort -u | wc -l) Detalhes distintos abertos)"
   report ""
   report "RESULTADO: $((CHECKS - FAILS))/$CHECKS ok, $FAILS falha(s)"
 }
 
-if [ "$#" -eq 0 ]; then set -- boot home library details_stress search series settings player; fi
+if [ "$#" -eq 0 ]; then set -- boot home library details_stress search ondemand series settings player; fi
 for s in "$@"; do "s_$s"; done
 s_final
 exit "$FAILS"
