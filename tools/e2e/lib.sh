@@ -153,6 +153,16 @@ home_row() {
 # download sob demanda no servidor (aconteceu na primeira rodada desta bateria, com
 # um OK dado "as cegas" depois de o foco ir parar noutro lugar).
 TEST_ITEM=55735f9ef2e0ecfdfe860a547458f66d
+# Alem dele, so ARQUIVOS LOCAIS do servidor (nada do catalogo), usados pelo cenario
+# "segments": Succession T4E2 (Intro e Outro), The Boys T1E1 (so Outro), Ruptura
+# T2E3 (sem Outro: cartao 30 s antes do fim) e o filme Maquina de Guerra (Outro).
+SUCC_T4E2=0930a8677f2ead56e3d348b967c2baf2
+SUCC_T4E3=500e64755543129a35ae38403a4c4d1d
+BOYS_T1E1=4d89e8e4ac442466541ed535fb8144ee
+RUPT_T2E3=f56ef934fe6098b93a7face66c479791
+MAQ_GUERRA=6bd9064d4d6ec99281291d3509a1f2fb
+PLAY_OK="$TEST_ITEM $SUCC_T4E2 $BOYS_T1E1 $RUPT_T2E3 $MAQ_GUERRA"
+play_ok() { case " $PLAY_OK " in *" $1 "*) return 0 ;; esac; return 1; }
 
 # Onde o app esta agora: a ultima linha do log inteiro que marca uma tela.
 current_screen() {
@@ -176,7 +186,7 @@ enter() {
       ;;
     "tela Details"*|"foco: detalhes restaurando")
       last_details=$(log_lines | grep -aoE 'tela Details: id=[0-9a-f]+' | tail -1)
-      if [ "$last_details" != "tela Details: id=$TEST_ITEM" ]; then
+      if ! play_ok "${last_details#tela Details: id=}"; then
         report "  BLOQUEADO OK em Detalhes de outro item (${last_details#tela Details: }) - nada tocado, voltando"
         FAILS=$((FAILS + 1))
         key KEY_BACK 2
@@ -233,3 +243,43 @@ menu_pick() { # menu_pick "Titulo do menu" "Rotulo da opcao"
 # --- memoria -------------------------------------------------------------------------
 # Lista "tag heap" das linhas "mem ..." do passo.
 mem_lines() { since_mark | grep -a 'mem ' | sed -E 's/^.*mem (.*): heap=([0-9.]+)MB vivo=([0-9.]+)MB gcs=([0-9]+).*/\1 heap=\2 vivo=\3 gcs=\4/'; }
+
+# --- player: abrir um item pela busca e andar no tempo -----------------------------------
+# Busca <termo>, desce ate a linha <Filmes|Series|Epis> e abre cartao por cartao ate os
+# Detalhes do <id>. OK so no Buscar e nos cartoes da busca (que so abrem Detalhes);
+# Detalhes errados voltam sem OK. Devolve 0 com os Detalhes do <id> na tela.
+open_by_search() {
+  local termo="$1" id="$2" tipo="$3" linhas desce n
+  header_to Buscar || return 1
+  enter 3
+  type_text "$termo" 4
+  key KEY_BACK 2.5
+  wait_for "Busca linhas:" 15 || return 1
+  linhas=$(since_mark | grep -a 'Busca linhas:' | tail -1 | sed 's/.*Busca linhas: //')
+  desce=$(echo "$linhas" | tr ' ' '\n' | grep -n "^$tipo" | cut -d: -f1)
+  [ -n "$desce" ] || return 1
+  keys KEY_DOWN "$desce" 2
+  for n in 1 2 3 4 5 6 7 8; do
+    mark
+    enter 4
+    if wait_for "tela Details: id=$id" 6; then wait_for "Details carregado" 10; return 0; fi
+    key KEY_BACK 2; key KEY_RIGHT 1.2
+  done
+  return 1
+}
+
+# Leva o player para perto de <alvo> segundos: N toques de 10 s em laco no aparelho
+# (~0,3 s entre eles, menos que os 700 ms do debounce: o app manda UM seek so).
+seek_near() {
+  local alvo=$1 pos n
+  pos=$(log_lines | grep -ao 'player: pos=[0-9]*' | tail -1 | sed 's/.*pos=//')
+  n=$(( (alvo - ${pos:-0}) / 10 ))
+  [ "$n" -gt 0 ] || return 0
+  mark
+  keys KEY_RIGHT "$n" 3
+  wait_for "player: seek para" 15
+  note "seek ate ~${alvo}s: $n toques -> $(since_mark | grep -ao 'seek para [0-9.]*s' | tr '\n' ' ')"
+}
+
+# Numero da primeira linha do cenario que casa com o padrao (vazio se nenhuma).
+scen_line() { since_scenario | grep -naE "$1" | head -1 | cut -d: -f1; }

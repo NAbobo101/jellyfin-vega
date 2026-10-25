@@ -3,11 +3,12 @@
 # pelo controle e mede o que da para medir de fora (tempos, heap, erros, pedidos).
 #
 # Uso:  tools/e2e/run.sh [cenario...]     (sem argumento: todos, exceto player)
-#       PLAYER=1 tools/e2e/run.sh player  (so depois de conferir /Sessions livre!)
+#       PLAYER=1 tools/e2e/run.sh player segments  (so depois de conferir /Sessions livre!)
 #
 # Regras do servidor do Joao que a bateria respeita:
-#  - play SO em "A Noite dos Mortos-Vivos" (TEST_ITEM em lib.sh). Todo OK passa po
-#    enter(), que RECUSA o OK em Detalhes de qualquer outro item;
+#  - play SO em "A Noite dos Mortos-Vivos" (TEST_ITEM em lib.sh) e em ARQUIVOS LOCAIS
+#    listados em PLAY_OK. Todo OK passa por enter(), que RECUSA o OK em Detalhes de
+#    qualquer outro item;
 #  - nada de login; o botao "Sair" nunca recebe OK (header_to le o foco no log);
 #  - as Configuracoes do Joao voltam como estavam (cada ajuste e desfeito) e
 #    "Restaurar padrao" nunca e alcancado.
@@ -237,6 +238,19 @@ s_settings() {
   expect "abriu Configuracoes" "tela Settings" 10
   # Cada opcao ida e volta, sem mudar a escolha do Joao: -> e, se mudou, <-. Se a
   # opcao ja estava no limite (-> nao mudou nada), <- e depois ->.
+  # Primeiro as 3 de "Pular trechos" (Introducao, Resumo, Previa), no topo da lista.
+  for _ in 1 2 3; do
+    local antes
+    antes=$(since_mark | grep -ac 'config: pular')
+    key KEY_RIGHT 1
+    if [ "$(since_mark | grep -ac 'config: pular')" -gt "$antes" ]; then
+      key KEY_LEFT 1
+    else
+      key KEY_LEFT 1; key KEY_RIGHT 1
+    fi
+    key KEY_DOWN 1
+  done
+  expect_count "pular trechos: ajustes registrados (e desfeitos)" "config: pular" 6 6
   for _ in 1 2 3 4 5 6; do
     local antes
     antes=$(since_mark | grep -ac 'config: legenda')
@@ -286,6 +300,8 @@ s_player() {
   enter 3
   expect "primeiro quadro" "primeiro quadro apos" 90
   note "$(since_mark | grep -ao 'primeiro quadro apos [0-9]* s' | tail -1) · $(since_mark | grep -ao 'PlaybackInfo respondeu em [0-9]* ms' | tail -1)"
+  # Catalogo: sem trechos, e filme nao tem proximo episodio. Nada aparece, nada quebra.
+  expect "sem trechos no item do catalogo" "segmentos: nenhum" 10
   sleep 4
   mark
   hold KEY_REWIND 5000 4
@@ -299,10 +315,126 @@ s_player() {
   enter 2               # pausa
   enter 2               # continua
   expect_not "nenhum erro fatal do player" "fatal=true|GLOBAL (FATAL|ERRO)"
+  STEP_MARK=$SCEN_MARK
+  expect_not "nenhum botao de pular nem cartao" "segmento: botao|proximo:"
   mark
   key KEY_BACK 4
   expect "saiu do player" "mem Player saida" 10
   note "$(mem_lines | tail -1)"
+}
+
+s_segments() {
+  scenario "Pular introducao e proximo episodio (arquivos locais)"
+  if [ "${PLAYER:-0}" != "1" ]; then note "pulado: rode com PLAYER=1 depois de conferir /Sessions"; return; fi
+  local outro filme l1 l2 mb
+
+  # (a) Succession T4E2: botao em ~2:44, OK -> ~4:12 com um seek, cartao em ~52:49,
+  #     autoplay -> T4E3 (Stopped, assistido, e SO entao o PlaybackInfo de T4E3).
+  restart_app
+  wait_for "Home pronta" 40
+  if ! open_by_search ensaio "$SUCC_T4E2" Epis; then fail "Succession T4E2 nao achado - nada tocado"; key KEY_BACK 2; return; fi
+  mark
+  enter 3
+  expect "T4E2: primeiro quadro" "primeiro quadro apos" 90
+  expect "T4E2: trechos do servidor" "segmentos: Intro 16[0-9]\.[0-9]-25[0-9]\.[0-9], Outro 31[0-9]{2}" 10
+  expect "T4E2: proximo so com metadados" "proximo: S04E03 500e6475 \(so metadados\)" 10
+  expect "T4E2: botao Pular introducao em ~2:44" "segmento: botao Intro em 16[3-9]\." 220
+  # OK ja: o botao vive 8 s, e a captura de tela leva mais que isso para voltar.
+  mark
+  enter 4
+  expect "T4E2: OK pula para ~4:12" "segmento: pulando Intro para 25[0-9]\.[0-9]s \(OK\)" 5
+  expect_count "T4E2: um seek so" "player: seek para" 1 1
+  expect "T4E2: segue tocando depois do pulo (OK nao pausou)" "player: pos=2[5-9][0-9]\.[0-9]s paused=false" 25
+  expect_not "T4E2: nenhum segmento pedido de novo" "DE NOVO"
+  # Voltar para antes da abertura rearma o botao - e e quando sai a captura.
+  mark
+  keys KEY_LEFT 12 1
+  expect "T4E2: voltar antes da abertura rearma o botao" "segmento: botao Intro em 16[3-9]\." 60
+  shot pular-introducao
+  outro=$(since_scenario | grep -aoE 'Outro [0-9]+' | head -1 | awk '{print $2}')
+  seek_near $(( ${outro:-3169} - 20 ))
+  mark
+  expect "T4E2: cartao do proximo no Outro (~52:49)" "proximo: cartao em 31[0-9]{2}\.[0-9]s \(Outro" 90
+  shot proximo-episodio
+  expect "T4E2: autoplay avancou sem tecla" "proximo: avancando \(autoplay\) -> 500e6475" 15
+  expect "T4E2: Stopped do atual" "proximo: Stopped do atual enviado" 10
+  expect "T4E2: marcado como assistido" "proximo: marcado como assistido" 10
+  expect "T4E3: tela nova" "tela Player: id=$SUCC_T4E3 autoRun=1" 10
+  expect "T4E3: PlaybackInfo novo" "pedindo PlaybackInfo \(item 500e6475\)" 10
+  expect "T4E3: primeiro quadro" "primeiro quadro apos" 90
+  l1=$(scen_line "pedindo PlaybackInfo \(item 500e6475\)")
+  l2=$(scen_line "proximo: avancando")
+  CHECKS=$((CHECKS + 1))
+  if [ -n "$l1" ] && [ -n "$l2" ] && [ "$l1" -gt "$l2" ]; then
+    report "  ok    nenhum PlaybackInfo do proximo antes da confirmacao (linha $l1 > $l2)"
+  else
+    report "  FALHA PlaybackInfo do proximo antes da confirmacao (linhas '$l1' e '$l2')"
+    FAILS=$((FAILS + 1))
+  fi
+  key KEY_BACK 4
+  expect "T4E3: saiu" "mem Player saida" 10
+
+  # (b) The Boys T1E1: sem abertura (nenhum botao), cartao no Outro; Voltar fecha o
+  #     cartao, os creditos seguem e o video acaba sem avancar.
+  restart_app
+  mb=$STEP_MARK
+  wait_for "Home pronta" 40
+  if ! open_by_search jogo "$BOYS_T1E1" Epis; then fail "The Boys T1E1 nao achado - nada tocado"; key KEY_BACK 2; return; fi
+  mark
+  enter 3
+  expect "T1E1: primeiro quadro" "primeiro quadro apos" 90
+  expect "T1E1: so Outro" "segmentos: Outro 35[0-9]{2}" 10
+  outro=$(since_mark | grep -aoE 'segmentos: Outro [0-9]+' | head -1 | awk '{print $3}')
+  seek_near $(( ${outro:-3577} - 20 ))
+  mark
+  expect "T1E1: cartao no Outro" "proximo: cartao em 35[0-9]{2}\.[0-9]s \(Outro" 90
+  shot proximo-the-boys
+  key KEY_BACK 2
+  expect "T1E1: Voltar fecha o cartao" "proximo: cancelado \(Voltar\)" 5
+  expect "T1E1: creditos ate o fim, e sai" "mem Player saida" 90
+  STEP_MARK=$mb
+  expect_not "T1E1: nenhum botao de abertura" "segmento: botao"
+  expect_not "nenhum avanco sem confirmacao" "avancando \((autoplay|botao)\) -> 32bb7ea2"
+  mark
+
+  # (c) Ruptura T2E3: sem Outro -> cartao 30 s antes do fim; "Ver creditos" cancela.
+  restart_app
+  wait_for "Home pronta" 40
+  if ! open_by_search viva "$RUPT_T2E3" Epis; then fail "Ruptura T2E3 nao achado - nada tocado"; key KEY_BACK 2; return; fi
+  mark
+  enter 3
+  expect "T2E3: primeiro quadro" "primeiro quadro apos" 90
+  filme=$(since_mark | grep -aoE 'filme=[0-9]+s' | head -1 | tr -dc 0-9)
+  seek_near $(( ${filme:-3230} - 45 ))
+  mark
+  expect "T2E3: cartao 30 s antes do fim" "proximo: cartao em [0-9.]+s \(30 s do fim" 60
+  shot proximo-30s
+  key KEY_RIGHT 1.2
+  enter 2
+  expect "T2E3: Ver creditos cancela" "proximo: cancelado \(Ver creditos\)" 5
+  expect "T2E3: creditos ate o fim, e sai" "mem Player saida" 60
+  expect_not "T2E3: nao avancou" "proximo: avancando"
+
+  # (d) Maquina de Guerra (filme): "Pular creditos" leva ao fim - Stopped, assistido, sai.
+  restart_app
+  wait_for "Home pronta" 40
+  if ! open_by_search guerra "$MAQ_GUERRA" Filmes; then fail "Maquina de Guerra nao achado - nada tocado"; key KEY_BACK 2; return; fi
+  mark
+  enter 3
+  expect "filme: primeiro quadro" "primeiro quadro apos" 90
+  outro=$(since_mark | grep -aoE 'Outro [0-9]+' | head -1 | awk '{print $2}')
+  [ -n "$outro" ] || { fail "filme sem Outro no log"; key KEY_BACK 4; return; }
+  seek_near $(( outro - 12 ))
+  mark
+  expect "filme: botao Pular creditos" "segmento: botao Outro em" 60
+  shot pular-creditos
+  enter 3
+  expect "filme: pula para o fim" "segmento: pulando creditos do filme" 5
+  expect "filme: marcado como assistido" "segmento: filme marcado como assistido" 10
+  expect "filme: saiu" "mem Player saida" 10
+  STEP_MARK=$SCEN_MARK
+  expect_not "nenhum erro de JS" "GLOBAL (FATAL|ERRO)"
+  expect_not "nenhum erro fatal do player" "fatal=true"
 }
 
 s_final() {
@@ -318,7 +450,7 @@ s_final() {
   report "RESULTADO: $((CHECKS - FAILS))/$CHECKS ok, $FAILS falha(s)"
 }
 
-if [ "$#" -eq 0 ]; then set -- boot home library details_stress search ondemand series settings player; fi
+if [ "$#" -eq 0 ]; then set -- boot home library details_stress search ondemand series settings player segments; fi
 for s in "$@"; do "s_$s"; done
 s_final
 exit "$FAILS"

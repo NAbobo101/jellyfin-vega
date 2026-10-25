@@ -85,6 +85,24 @@ const Navigator = ({ children }: { children: ReactNode; screenOptions?: any }) =
         params: { imdb: od[1], tipo: /[#&]serie\b/.test(h) ? 'serie' : undefined, hold: /[#&]hold\b/.test(h) },
       });
     }
+    // `#player=<id>[&t=<segundos>][&autorun=<n>]`: toca direto, comecando perto do
+    // trecho a conferir (pular introducao, cartao do proximo). So arquivo local!
+    const pl = /player=([0-9a-f]{32})/.exec(window.location.hash);
+    if (pl) {
+      const h = window.location.hash;
+      const t = /[#&]t=(\d+)/.exec(h);
+      const run = /[#&]autorun=(\d+)/.exec(h);
+      base.push({
+        key: `r${seq++}`,
+        name: 'Player',
+        params: {
+          id: pl[1],
+          resume: false,
+          startAt: t ? Number(t[1]) : undefined,
+          autoRun: run ? Number(run[1]) : undefined,
+        },
+      });
+    }
     return base;
   });
   const stackRef = useRef(stack);
