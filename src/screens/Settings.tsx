@@ -3,6 +3,7 @@ import {
   Animated,
   Image,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -22,6 +23,13 @@ import { say, sayMem } from '../debug/log';
 import { setBackInterceptor } from '../hooks/backInterceptor';
 import { useFocusScale } from '../hooks/useFocusScale';
 import { SubtitleText } from '../player/SubtitleOverlay';
+import {
+  SKIP_MODES,
+  SKIP_SETTINGS,
+  skipModeIndex,
+  usePlaybackPrefs,
+  type SkipKey,
+} from '../store/playbackPrefs';
 import { useSession } from '../store/session';
 import {
   SUBTITLE_SETTINGS,
@@ -35,6 +43,10 @@ const EVENT_KEY_DOWN = 0;
 const LIST_WIDTH = 340;
 const LIST_GAP = spacing.lg;
 const SAMPLE = 'Você ouviu esse barulho lá fora?\nFique aqui. Eu vou ver o que é.';
+/** "Pular automaticamente" nao cabe na caixa de valor das linhas de legenda. */
+const SKIP_VALUE_WIDTH = 168;
+
+type Focused = { kind: 'subtitle'; key: SettingKey } | { kind: 'skip'; key: SkipKey };
 
 /** Endereco privado (LAN) ou o proprio aparelho: o resto e acesso remoto. */
 const isLocalAddress = (url: string) =>
@@ -58,6 +70,7 @@ export const Settings = () => {
   // O endereco e o que foi gravado em ServerSetup - o app nunca troca sozinho.
   const serverUrl = useSession(s => s.serverUrl) ?? '';
   const look = useSubtitleAppearance();
+  const skips = usePlaybackPrefs();
 
   // Cena da previa: o backdrop de algo que o usuario esta vendo. A Home acabou de
   // buscar essas listas, entao vem do cache.
@@ -67,12 +80,12 @@ export const Settings = () => {
 
   // Linha focada, para as setas saberem o que mudar. Em ref: o useTVEventHandler
   // registra a callback uma vez so e nao ve estado novo.
-  const focusedRef = useRef<SettingKey | null>(null);
+  const focusedRef = useRef<Focused | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const fullscreenRef = useRef(false);
   // Quem recebe o foco quando a lista aparece: a primeira linha ao entrar, "Ver em
   // tela cheia" ao voltar dela.
-  const [preferred, setPreferred] = useState<string>('size');
+  const [preferred, setPreferred] = useState<string>('intro');
 
   useEffect(() => {
     say('tela Settings');
@@ -85,6 +98,13 @@ export const Settings = () => {
     const after = useSubtitleAppearance.getState()[key];
     // No limite da lista a seta nao muda nada; nao poluir o log com isso.
     if (after !== before) say(`config: legenda ${key} = ${String(after)}`);
+  }, []);
+
+  const changeSkip = useCallback((key: SkipKey, delta: number, wrap = false) => {
+    const before = usePlaybackPrefs.getState()[key];
+    usePlaybackPrefs.getState().step(key, delta, wrap);
+    const after = usePlaybackPrefs.getState()[key];
+    if (after !== before) say(`config: pular ${key} = ${after}`);
   }, []);
 
   const openFullscreen = useCallback(() => {
@@ -116,8 +136,13 @@ export const Settings = () => {
     const delta = evt.eventType === 'left' ? -1 : evt.eventType === 'right' ? 1 : 0;
     if (!delta) return;
     // Em tela cheia as setas mudam o tamanho: e o que so se julga no tamanho real.
-    const key = fullscreenRef.current ? 'size' : focusedRef.current;
-    if (key) change(key, delta);
+    if (fullscreenRef.current) {
+      change('size', delta);
+      return;
+    }
+    const focused = focusedRef.current;
+    if (focused?.kind === 'skip') changeSkip(focused.key, delta);
+    else if (focused) change(focused.key, delta);
   });
 
   const reset = useCallback(() => {
@@ -154,40 +179,68 @@ export const Settings = () => {
         <Image source={icons.settings} style={styles.kickerIcon} />
         <Text style={styles.kicker}>Configurações</Text>
       </View>
-      <Text style={styles.title}>Legendas</Text>
+      <Text style={styles.title}>Reprodução e legendas</Text>
 
       <View style={styles.body}>
+        {/* A lista passou da altura da tela: rola acompanhando o foco. "Restaurar
+            padrao" continua a ultima linha e so mexe na legenda. */}
         <TVFocusGuideView style={styles.list} trapFocusLeft trapFocusRight>
-          {SUBTITLE_SETTINGS.map(def => {
-            const i = optionIndex(def.key, look[def.key]);
-            const option = def.options[i];
-            return (
-              <SettingRow
-                key={def.key}
-                label={def.label}
-                value={option.label}
-                swatch={option.swatch}
-                canPrev={i > 0}
-                canNext={i < def.options.length - 1}
-                preferred={preferred === def.key}
-                onFocus={() => {
-                  focusedRef.current = def.key;
-                }}
-                onBlur={() => {
-                  if (focusedRef.current === def.key) focusedRef.current = null;
-                }}
-                onPress={() => change(def.key, 1, true)}
-              />
-            );
-          })}
-          <View style={styles.divider} />
-          <SettingRow
-            label="Ver em tela cheia"
-            icon="fullscreen"
-            preferred={preferred === 'fullscreen'}
-            onPress={openFullscreen}
-          />
-          <SettingRow label="Restaurar padrão" icon="replay" onPress={reset} />
+          <ScrollView showsVerticalScrollIndicator={false}>
+            <Text style={styles.section}>Pular trechos</Text>
+            {SKIP_SETTINGS.map(def => {
+              const i = skipModeIndex(skips[def.key]);
+              return (
+                <SettingRow
+                  key={def.key}
+                  label={def.label}
+                  value={SKIP_MODES[i].label}
+                  valueWidth={SKIP_VALUE_WIDTH}
+                  canPrev={i > 0}
+                  canNext={i < SKIP_MODES.length - 1}
+                  preferred={preferred === def.key}
+                  onFocus={() => {
+                    focusedRef.current = { kind: 'skip', key: def.key };
+                  }}
+                  onBlur={() => {
+                    if (focusedRef.current?.key === def.key) focusedRef.current = null;
+                  }}
+                  onPress={() => changeSkip(def.key, 1, true)}
+                />
+              );
+            })}
+
+            <Text style={[styles.section, styles.sectionNext]}>Legendas</Text>
+            {SUBTITLE_SETTINGS.map(def => {
+              const i = optionIndex(def.key, look[def.key]);
+              const option = def.options[i];
+              return (
+                <SettingRow
+                  key={def.key}
+                  label={def.label}
+                  value={option.label}
+                  swatch={option.swatch}
+                  canPrev={i > 0}
+                  canNext={i < def.options.length - 1}
+                  preferred={preferred === def.key}
+                  onFocus={() => {
+                    focusedRef.current = { kind: 'subtitle', key: def.key };
+                  }}
+                  onBlur={() => {
+                    if (focusedRef.current?.key === def.key) focusedRef.current = null;
+                  }}
+                  onPress={() => change(def.key, 1, true)}
+                />
+              );
+            })}
+            <View style={styles.divider} />
+            <SettingRow
+              label="Ver em tela cheia"
+              icon="fullscreen"
+              preferred={preferred === 'fullscreen'}
+              onPress={openFullscreen}
+            />
+            <SettingRow label="Restaurar padrão" icon="replay" onPress={reset} />
+          </ScrollView>
         </TVFocusGuideView>
 
         <View>
@@ -226,6 +279,8 @@ type RowProps = {
   label: string;
   /** Valor atual; sem ele a linha e uma acao simples. */
   value?: string;
+  /** Largura da caixa do valor, para valores longos. */
+  valueWidth?: number;
   swatch?: string;
   icon?: IconName;
   canPrev?: boolean;
@@ -239,6 +294,7 @@ type RowProps = {
 const SettingRow = ({
   label,
   value,
+  valueWidth,
   swatch,
   icon,
   canPrev,
@@ -278,7 +334,7 @@ const SettingRow = ({
               source={icons.chevronLeft}
               style={[styles.chevron, { tintColor: ink, opacity: focused ? (canPrev ? 1 : 0.25) : 0 }]}
             />
-            <View style={styles.valueBox}>
+            <View style={[styles.valueBox, valueWidth != null && { width: valueWidth }]}>
               {swatch ? <View style={[styles.swatch, { backgroundColor: swatch }]} /> : null}
               <Text
                 style={[styles.valueText, { color: focused ? colors.onFocus : colors.textDim }]}
@@ -315,8 +371,17 @@ const styles = StyleSheet.create({
     marginTop: 2,
     marginBottom: spacing.md,
   },
-  body: { flexDirection: 'row', alignItems: 'flex-start' },
-  list: { width: LIST_WIDTH, marginRight: LIST_GAP },
+  // flex 1: a lista ganha a altura que sobra na tela, e e dentro dela que rola.
+  body: { flex: 1, flexDirection: 'row', alignItems: 'flex-start' },
+  list: { width: LIST_WIDTH, marginRight: LIST_GAP, alignSelf: 'stretch', paddingBottom: spacing.md },
+  section: {
+    color: colors.textDim,
+    fontSize: font.small,
+    fontWeight: '600',
+    marginBottom: spacing.xs,
+    marginLeft: spacing.md,
+  },
+  sectionNext: { marginTop: spacing.md },
   rowOuter: { marginBottom: 2 },
   row: {
     height: 38,
