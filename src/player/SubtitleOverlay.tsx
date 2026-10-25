@@ -14,7 +14,13 @@ import { subscribeTime } from './timeBus';
  * escuta, e mesmo assim so re-renderiza quando a CUE MUDA - o que acontece a
  * cada poucos segundos, nao 4x por segundo.
  */
-export const SubtitleOverlay = ({ cues }: { cues: Cue[] }) => {
+/**
+ * `delay`: sincronia ajustada pelo usuario, em segundos. Positivo = legenda mais
+ * TARDE (a cue que comeca em s aparece em s + delay). Arquivos de legenda de
+ * outra edicao do filme chegam adiantados ou atrasados, e so quem assiste sabe
+ * quanto.
+ */
+export const SubtitleOverlay = ({ cues, delay = 0 }: { cues: Cue[]; delay?: number }) => {
   const [text, setText] = useState<string | null>(null);
 
   useEffect(() => {
@@ -24,13 +30,13 @@ export const SubtitleOverlay = ({ cues }: { cues: Cue[] }) => {
     }
     let atual: string | null = null;
     return subscribeTime(seconds => {
-      const proximo = cueAt(cues, seconds)?.text ?? null;
+      const proximo = cueAt(cues, seconds - delay)?.text ?? null;
       if (proximo !== atual) {
         atual = proximo;
         setText(proximo);
       }
     });
-  }, [cues]);
+  }, [cues, delay]);
 
   if (!text) return null;
 

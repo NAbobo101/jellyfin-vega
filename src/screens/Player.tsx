@@ -10,7 +10,8 @@ import {
   type HWEvent,
 } from '@amazon-devices/react-native-kepler';
 import { useNavigation, useRoute } from '@amazon-devices/react-navigation__native';
-import { useQuery } from '@tanstack/react-query';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { episodeCode, fetchItem } from '../api/library';
 import {
@@ -28,7 +29,7 @@ import type { PlaybackPlan, SubtitleTrack } from '../api/playback';
 import { say } from '../debug/log';
 import type { Nav, ScreenRoute } from '../navigation';
 import { Focusable } from '../components/Focusable';
-import { SubtitleMenu } from '../components/SubtitleMenu';
+import { SubtitleMenu, formatDelay } from '../components/SubtitleMenu';
 import { VideoHandler } from '../player/VideoHandler';
 import { SubtitleOverlay } from '../player/SubtitleOverlay';
 import { publishTime } from '../player/timeBus';
@@ -46,6 +47,10 @@ const CONTROLS_TIMEOUT_MS = 5000;
 const CONTROLS_THROTTLE_MS = 3000;
 const PROGRESS_REPORT_MS = 10_000;
 const SEEK_STEP_SECONDS = 10;
+/** Passo da sincronia da legenda (direcional esquerda/direita). */
+const SYNC_STEP_SECONDS = 0.25;
+/** A barra de sincronia some sozinha depois deste tempo sem tecla. */
+const SYNC_IDLE_MS = 8000;
 const EVENT_KEY_DOWN = 0;
 
 const formatTime = (seconds: number) => {
@@ -62,6 +67,7 @@ export const Player = () => {
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<ScreenRoute<'Player'>>();
   const userId = useSession(s => s.userId)!;
+  const queryClient = useQueryClient();
   const { width, height } = useWindowDimensions();
 
   const [ready, setReady] = useState(false);
@@ -82,6 +88,55 @@ export const Player = () => {
     tracksRef.current = next;
     setTracksState(next);
   }, []);
+  // Sincronia da legenda em segundos (+ = legenda mais tarde), ajustada pelo
+  // usuario e lembrada POR TITULO no aparelho: o arquivo de legenda do catalogo
+  // pode ser de outra edicao do filme, e so quem assiste sabe quanto corrigir.
+  const delayKey = `jf:subDelay:${params.id}`;
+  const [subDelay, setSubDelayState] = useState(0);
+  const subDelayRef = useRef(0);
+  const [syncMode, setSyncMode] = useState(false);
+  const syncModeRef = useRef(false);
+  const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    AsyncStorage.getItem(delayKey)
+      .then(saved => {
+        const n = saved != null ? Number(saved) : NaN;
+        if (Number.isFinite(n)) {
+          subDelayRef.current = n;
+          setSubDelayState(n);
+        }
+      })
+      .catch(() => {});
+  }, [delayKey]);
+
+  const changeDelay = useCallback(
+    (step: number) => {
+      const next = Math.max(-60, Math.min(60, Math.round((subDelayRef.current + step) * 100) / 100));
+      subDelayRef.current = next;
+      setSubDelayState(next);
+      void AsyncStorage.setItem(delayKey, String(next)).catch(() => {});
+      say(`legendas: sincronia ${formatDelay(next)}`);
+    },
+    [delayKey],
+  );
+
+  const closeSync = useCallback(() => {
+    syncModeRef.current = false;
+    setSyncMode(false);
+    if (syncTimer.current) clearTimeout(syncTimer.current);
+  }, []);
+
+  const armSync = useCallback(() => {
+    if (syncTimer.current) clearTimeout(syncTimer.current);
+    syncTimer.current = setTimeout(closeSync, SYNC_IDLE_MS);
+  }, [closeSync]);
+  useEffect(
+    () => () => {
+      if (syncTimer.current) clearTimeout(syncTimer.current);
+    },
+    [],
+  );
+
   // Segundos esperando o primeiro quadro, para a tela "Preparando".
   const [waitedSeconds, setWaitedSeconds] = useState(0);
   const waitedRef = useRef(0);
@@ -231,10 +286,17 @@ export const Player = () => {
     const plan = planRef.current;
     if (!plan || stoppedRef.current) return;
     stoppedRef.current = true;
-    void reportStopped({ itemId: params.id, plan, positionMs: positionRef.current * 1000 }).catch(
-      () => {},
-    );
-  }, [params.id]);
+    void reportStopped({ itemId: params.id, plan, positionMs: positionRef.current * 1000 })
+      .catch(() => {})
+      .finally(() => {
+        // Posicao salva e "assistido" mudaram no servidor: Detalhes, Home e
+        // "Continuar assistindo" precisam reler. Sem isso mostravam o estado de
+        // ANTES do play (medido: "Assistir" em vez de "Continuar · 6%").
+        for (const key of ['item', 'resume', 'nextUp', 'seriesNextUp', 'episodes', 'latest']) {
+          void queryClient.invalidateQueries({ queryKey: [key] });
+        }
+      });
+  }, [params.id, queryClient]);
 
   const togglePause = useCallback(() => {
     const handler = handlerRef.current;
@@ -258,6 +320,18 @@ export const Player = () => {
     },
     [pokeControls, reportNow],
   );
+
+  /**
+   * Barra de sincronia: fecha o menu (o filme volta a rodar, e e assim que se
+   * calibra - vendo a fala e a legenda juntas) e passa ← → para o ajuste.
+   */
+  const openSync = useCallback(() => {
+    closeMenu();
+    syncModeRef.current = true;
+    setSyncMode(true);
+    setControlsVisible(false);
+    armSync();
+  }, [closeMenu, armSync]);
 
   // --- saida ------------------------------------------------------------------
   const leave = useCallback(() => {
@@ -286,12 +360,15 @@ export const Player = () => {
   const startPlayback = useCallback(
     async (forceTranscode: boolean, subtitleStreamIndex?: number, resumeAtSeconds?: number) => {
       try {
-        const startTicks =
-          resumeAtSeconds != null
-            ? msToTicks(resumeAtSeconds * 1000)
-            : params.resume
-              ? (itemRef.current?.UserData?.PlaybackPositionTicks ?? 0)
-              : 0;
+        let startTicks = 0;
+        if (resumeAtSeconds != null) {
+          startTicks = msToTicks(resumeAtSeconds * 1000);
+        } else if (params.resume) {
+          // Posicao de AGORA no servidor, nao a do cache: o item em cache pode ser
+          // de antes do ultimo play, e ai o "Continuar" comecava do ponto velho.
+          const fresh = await fetchItem(params.id, userId).catch(() => itemRef.current);
+          startTicks = fresh?.UserData?.PlaybackPositionTicks ?? 0;
+        }
         const plan = await planPlayback({
           itemId: params.id,
           userId,
@@ -304,6 +381,9 @@ export const Player = () => {
         // Quem decide o offset e o VideoHandler, medindo a playlist (onTimeline).
         streamOffsetRef.current = 0;
         positionRef.current = ticksToMs(startTicks) / 1000;
+        // Zera o barramento: senao a legenda nova seria avaliada no tempo do
+        // filme anterior ate o primeiro timeupdate.
+        publishTime(positionRef.current);
 
         // Playing JA, antes do primeiro segmento: num item do catalogo a espera
         // pode passar de um minuto, e e por /Sessions que o servidor sabe que ha
@@ -558,6 +638,33 @@ export const Player = () => {
       return;
     }
 
+    // Barra de sincronia aberta: ← → ajustam a legenda em vez de andar no filme.
+    // Qualquer outra tecla so fecha a barra - inclusive Voltar, que aqui NAO sai
+    // do player: quem acabou de calibrar nao quer perder o filme por um toque.
+    if (syncModeRef.current) {
+      switch (evt.eventType) {
+        case 'left':
+        case 'rewind':
+        case 'mediaRewind':
+        case 'skip_backward':
+          // Legenda atrasada em relacao a fala: trazer para antes.
+          changeDelay(-SYNC_STEP_SECONDS);
+          armSync();
+          return;
+        case 'right':
+        case 'forward':
+        case 'fastForward':
+        case 'mediaFastForward':
+        case 'skip_forward':
+          changeDelay(SYNC_STEP_SECONDS);
+          armSync();
+          return;
+        default:
+          closeSync();
+          return;
+      }
+    }
+
     switch (evt.eventType) {
       // Nomes MEDIDOS no controle fisico deste aparelho, lidos do log de
       // teclas nao tratadas: o botao central manda `kpenter` (nao `enter`,
@@ -585,14 +692,18 @@ export const Player = () => {
       // MEDIDOS no log de teclas nao tratadas, nao adivinhados. Ate agora so o
       // direcional andava no tempo, e quem apertava os botoes de avancar e
       // retroceder nao via nada acontecer.
+      // `skip_backward`/`skip_forward`: os botoes de pular deste controle, tambem
+      // lidos do log ("tecla nao tratada") - antes nao faziam nada.
       case 'rewind':
       case 'mediaRewind':
+      case 'skip_backward':
       case 'left':
         seekAndReport(-SEEK_STEP_SECONDS);
         return;
       case 'forward':
       case 'fastForward':
       case 'mediaFastForward':
+      case 'skip_forward':
       case 'right':
         seekAndReport(SEEK_STEP_SECONDS);
         return;
@@ -662,7 +773,7 @@ export const Player = () => {
             onSurfaceViewCreated={onSurfaceCreated}
             onSurfaceViewDestroyed={onSurfaceDestroyed}
           />
-          <SubtitleOverlay cues={cues} />
+          <SubtitleOverlay cues={cues} delay={subDelay} />
           {subtitleLoading ? (
             <View style={styles.subtitleLoading}>
               <Text style={styles.subtitleLoadingText}>Carregando legenda…</Text>
@@ -730,7 +841,16 @@ export const Player = () => {
           onSelect={chooseSubtitle}
           onReload={() => void reloadSubtitles()}
           reloading={subtitleLoading}
+          onSync={openSync}
+          delay={subDelay}
         />
+      ) : null}
+
+      {syncMode ? (
+        <View style={styles.syncBar} pointerEvents="none">
+          <Text style={styles.syncValue}>Legenda {formatDelay(subDelay)}</Text>
+          <Text style={styles.syncHint}>←  adiantar  ·  atrasar  →  ·  OK confirma</Text>
+        </View>
       ) : null}
     </View>
   );
@@ -819,6 +939,22 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     overflow: 'hidden',
   },
+  // No topo: embaixo fica a propria legenda, que e o que se esta olhando.
+  syncBar: {
+    position: 'absolute',
+    top: spacing.xl,
+    alignSelf: 'center',
+    alignItems: 'center',
+    backgroundColor: 'rgba(20,20,20,0.9)',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+    zIndex: 6,
+  },
+  syncValue: { color: colors.text, fontSize: font.heading, fontWeight: '600' },
+  syncHint: { color: colors.textDim, fontSize: font.tiny + 1, marginTop: 2 },
   errorScreen: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xl },
   errorTitle: { color: colors.text, fontSize: font.title, fontWeight: 'bold' },
   errorBody: {
