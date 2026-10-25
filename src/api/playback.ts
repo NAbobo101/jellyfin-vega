@@ -188,6 +188,7 @@ export const planPlayback = async (params: {
   const bitrate = await maxStreamingBitrate();
 
   let data;
+  const t0 = Date.now();
   try {
     ({ data } = await getMediaInfoApi(api).getPostedPlaybackInfo(
       {
@@ -212,7 +213,9 @@ export const planPlayback = async (params: {
       // valeria o de 15 s do client.ts.
       { timeout: PLAYBACK_INFO_TIMEOUT_MS },
     ));
+    say(`playback: PlaybackInfo respondeu em ${Date.now() - t0} ms`);
   } catch (err: any) {
+    say(`playback: PlaybackInfo falhou em ${Date.now() - t0} ms (HTTP ${err?.response?.status ?? '-'})`);
     // 503: o servidor passou de 60 s preparando e bloqueou o item por 120 s.
     // NAO repetir: cada tentativa recria o ffmpeg.
     if (err?.response?.status === 503) {
