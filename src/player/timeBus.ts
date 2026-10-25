@@ -9,8 +9,11 @@
 type Listener = (seconds: number) => void;
 
 const listeners = new Set<Listener>();
+/** Ultimo tempo publicado: quem assina recebe na hora (ex.: sincronia mudada com o video pausado). */
+let last = 0;
 
 export const publishTime = (seconds: number) => {
+  last = seconds;
   for (const listener of listeners) {
     try {
       listener(seconds);
@@ -22,6 +25,11 @@ export const publishTime = (seconds: number) => {
 
 export const subscribeTime = (listener: Listener) => {
   listeners.add(listener);
+  try {
+    listener(last);
+  } catch {
+    // idem
+  }
   return () => {
     listeners.delete(listener);
   };

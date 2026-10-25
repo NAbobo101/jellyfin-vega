@@ -45,6 +45,18 @@ export const buildApi = (
 
   instance.axiosInstance.defaults.timeout = REQUEST_TIMEOUT_MS;
 
+  // O SDK so poe o cabecalho Authorization nas classes geradas (getXxxApi). As
+  // chamadas cruas ao axiosInstance - teste de banda, legenda, limpeza de
+  // transcode - saiam SEM token: 401 medido no /Playback/BitrateTest e no
+  // DELETE /Videos/ActiveEncodings. O token vai sempre no cabecalho, nunca na
+  // query (a VPS grava URLs completas em log).
+  instance.axiosInstance.interceptors.request.use(config => {
+    if (config.headers && !config.headers.Authorization) {
+      config.headers.Authorization = instance.authorizationHeader;
+    }
+    return config;
+  });
+
   // Diagnostico: mostra a URL real que sai do aparelho. Foi isto que revelou o
   // `GET /Items` sem query string (URL/URLSearchParams incompletos no RN).
   // Cada log e uma requisicao extra ao coletor - desligar antes de medir
@@ -69,7 +81,9 @@ export const buildApi = (
       // ActiveEncodings que falha ao encerrar um transcode ja encerrado nao
       // pode deslogar o usuario no meio do uso. Foi exatamente isso que
       // aconteceu depois da primeira reproducao.
-      const isCleanup = /ActiveEncodings|Sessions\/Playing/i.test(url);
+      // O teste de banda tambem: uma medicao que falha nao pode deslogar ninguem
+      // (aconteceu no simulador antes do cabecalho acima).
+      const isCleanup = /ActiveEncodings|Sessions\/Playing|Playback\/BitrateTest/i.test(url);
       if (status === 401 && !isCleanup) {
         say(`sessao expirada (HTTP 401) em ${url.slice(0, 100)}`);
         onUnauthorized?.();

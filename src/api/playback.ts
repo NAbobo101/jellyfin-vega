@@ -1,11 +1,13 @@
 import { getMediaInfoApi } from '@jellyfin/sdk/lib/utils/api/media-info-api';
 import { getPlaystateApi } from '@jellyfin/sdk/lib/utils/api/playstate-api';
+import { getUserLibraryApi } from '@jellyfin/sdk/lib/utils/api/user-library-api';
 import { PlayMethod, SubtitleDeliveryMethod } from '@jellyfin/sdk/lib/generated-client/models';
 import type {
   MediaSourceInfo,
   MediaStream,
 } from '@jellyfin/sdk/lib/generated-client/models';
 
+import { maxStreamingBitrate } from './bandwidth';
 import { getApi } from './client';
 import { createDeviceProfile } from './deviceProfile';
 import { parseSubtitles, type Cue } from '../player/subtitles';
@@ -28,6 +30,8 @@ export const hasCachedCues = (url: string) => cueCache.has(url);
 
 /** Extrair legenda embutida com ffmpeg leva tempo na primeira vez. */
 const SUBTITLE_TIMEOUT_MS = 90_000;
+/** PlaybackInfo de item do catalogo: o servidor sonda o .strm antes de responder. */
+const PLAYBACK_INFO_TIMEOUT_MS = 120_000;
 
 export const msToTicks = (ms: number) => Math.round(ms * TICKS_PER_MS);
 export const ticksToMs = (ticks: number) => Math.round(ticks / TICKS_PER_MS);
@@ -57,6 +61,8 @@ export type PlaybackPlan = {
   runTimeTicks: number;
   startPositionTicks: number;
   subtitles: SubtitleTrack[];
+  /** Escolhida pelo servidor pelas preferencias do usuario; null = sem legenda. */
+  defaultSubtitleIndex: number | null;
 };
 
 // O Jellyfin serve a legenda no formato pedido na EXTENSAO da rota
@@ -79,16 +85,25 @@ export type PlaybackPlan = {
 const SUB_FORMAT = 'srt';
 const SUB_MIME = 'application/x-subtitle';
 
-const asSubtitleUrl = (deliveryUrl: string): string => {
-  const [path, query] = deliveryUrl.split('?');
-  // Troca a extensao pedida. Sem regex de proposito: a barra invertida do
-  // escape ja se perdeu uma vez no caminho ate aqui e o padrao passou a casar
-  // qualquer caractere antes da extensao.
-  const dot = path.lastIndexOf('.');
-  const converted =
-    dot > path.lastIndexOf('/') ? `${path.slice(0, dot)}.${SUB_FORMAT}` : `${path}.${SUB_FORMAT}`;
-  return query ? `${converted}?${query}` : converted;
-};
+/**
+ * URL da legenda SEMPRE pela rota do servidor, montada aqui:
+ *   /Videos/{itemId}/{mediaSourceId}/Subtitles/{indice}/0/Stream.srt
+ *
+ * Nao se usa o `DeliveryUrl` cru por dois motivos:
+ *  - ele traz `ApiKey` na query, e a VPS grava URLs completas em log. A busca vai
+ *    pelo axios do SDK, que ja manda o token no cabecalho Authorization;
+ *  - no 10.11, para .srt de fonte remota (itens .strm do catalogo), ele as vezes
+ *    devolve o CAMINHO local/remoto do arquivo, que o aparelho nao alcanca.
+ */
+const subtitleUrl = (basePath: string, itemId: string, mediaSourceId: string, index: number) =>
+  `${basePath}/Videos/${itemId}/${mediaSourceId}/Subtitles/${index}/0/Stream.${SUB_FORMAT}`;
+
+/** Legendas de texto: o servidor converte qualquer uma destas para SRT. */
+const TEXT_SUBTITLE_CODECS = new Set([
+  'srt', 'subrip', 'vtt', 'webvtt', 'ass', 'ssa', 'ttml', 'mov_text', 'text', 'sub', 'smi',
+  // SAMI: a legenda do catalogo sob demanda chega assim (medido no item de teste).
+  'sami',
+]);
 
 /**
  * Faixas de legenda oferecidas para este item.
@@ -102,28 +117,38 @@ const asSubtitleUrl = (deliveryUrl: string): string => {
  * e devolve com `DeliveryMethod: External` + `DeliveryUrl`. Filtrar por IsExternal
  * descartava justamente essas - por isso "nao aparecem todas as legendas".
  */
-const collectSubtitles = (source: MediaSourceInfo, basePath: string): SubtitleTrack[] => {
+const collectSubtitles = (
+  source: MediaSourceInfo,
+  basePath: string,
+  itemId: string,
+  /** Sem DeliveryMethod (lista vinda do item, nao do PlaybackInfo): decide pelo codec. */
+  byCodec = false,
+): SubtitleTrack[] => {
   const streams = (source.MediaStreams ?? []).filter((s: MediaStream) => s.Type === 'Subtitle');
+  const mediaSourceId = source.Id ?? itemId;
 
   return streams
     .map((s: MediaStream): SubtitleTrack | null => {
       const streamIndex = s.Index ?? -1;
-      const flags = [s.IsDefault ? 'padrao' : null, s.IsForced ? 'forcada' : null].filter(Boolean);
+      const flags = [s.IsDefault ? 'padrão' : null, s.IsForced ? 'forçada' : null].filter(Boolean);
       const base = s.DisplayTitle ?? s.Language ?? `Legenda ${streamIndex}`;
       const label = flags.length ? `${base} (${flags.join(', ')})` : base;
 
-      if (s.DeliveryMethod === SubtitleDeliveryMethod.External && s.DeliveryUrl) {
-        const raw = s.DeliveryUrl.startsWith('http')
-          ? s.DeliveryUrl
-          : `${basePath}${s.DeliveryUrl}`;
+      const external = byCodec
+        ? TEXT_SUBTITLE_CODECS.has((s.Codec ?? '').toLowerCase())
+        : s.DeliveryMethod === SubtitleDeliveryMethod.External;
+      if (external) {
         return {
           streamIndex,
           label,
           language: s.Language ?? '',
           delivery: 'external',
-          url: asSubtitleUrl(raw),
+          url: subtitleUrl(basePath, itemId, mediaSourceId, streamIndex),
           mimeType: SUB_MIME,
         };
+      }
+      if (byCodec) {
+        return { streamIndex, label: `${label} (embutida)`, language: s.Language ?? '', delivery: 'burn' };
       }
 
       // Legenda de imagem: nao ha faixa de texto para anexar, o servidor precisa
@@ -160,23 +185,44 @@ export const planPlayback = async (params: {
 }): Promise<PlaybackPlan> => {
   const api = getApi();
   const startPositionTicks = params.startPositionTicks ?? 0;
+  const bitrate = await maxStreamingBitrate();
 
-  const { data } = await getMediaInfoApi(api).getPostedPlaybackInfo({
-    itemId: params.itemId,
-    playbackInfoDto: {
-      UserId: params.userId,
-      DeviceProfile: createDeviceProfile(),
-      StartTimeTicks: startPositionTicks,
-      AudioStreamIndex: params.audioStreamIndex,
-      SubtitleStreamIndex: params.subtitleStreamIndex,
-      EnableDirectPlay: !params.forceTranscode,
-      EnableDirectStream: !params.forceTranscode,
-      EnableTranscoding: true,
-      AllowVideoStreamCopy: true,
-      AllowAudioStreamCopy: true,
-      AutoOpenLiveStream: true,
-    },
-  });
+  let data;
+  const t0 = Date.now();
+  try {
+    ({ data } = await getMediaInfoApi(api).getPostedPlaybackInfo(
+      {
+        itemId: params.itemId,
+        playbackInfoDto: {
+          UserId: params.userId,
+          DeviceProfile: createDeviceProfile({ maxStreamingBitrate: bitrate }),
+          MaxStreamingBitrate: bitrate,
+          StartTimeTicks: startPositionTicks,
+          AudioStreamIndex: params.audioStreamIndex,
+          SubtitleStreamIndex: params.subtitleStreamIndex,
+          EnableDirectPlay: !params.forceTranscode,
+          EnableDirectStream: !params.forceTranscode,
+          EnableTranscoding: true,
+          AllowVideoStreamCopy: true,
+          AllowAudioStreamCopy: true,
+          AutoOpenLiveStream: true,
+        },
+      },
+      // O primeiro PlaybackInfo de um item do catalogo sob demanda pode levar
+      // mais de um minuto (o servidor sonda o .strm). Sem este timeout proprio
+      // valeria o de 15 s do client.ts.
+      { timeout: PLAYBACK_INFO_TIMEOUT_MS },
+    ));
+    say(`playback: PlaybackInfo respondeu em ${Date.now() - t0} ms`);
+  } catch (err: any) {
+    say(`playback: PlaybackInfo falhou em ${Date.now() - t0} ms (HTTP ${err?.response?.status ?? '-'})`);
+    // 503: o servidor passou de 60 s preparando e bloqueou o item por 120 s.
+    // NAO repetir: cada tentativa recria o ffmpeg.
+    if (err?.response?.status === 503) {
+      throw new Error('O servidor ainda está preparando este título. Tente de novo em 2 minutos.');
+    }
+    throw err;
+  }
 
   // O Jellyfin reporta falha de negociacao como HTTP 200 com ErrorCode e sem
   // MediaSources - por isso a checagem explicita.
@@ -186,51 +232,66 @@ export const planPlayback = async (params: {
   }
 
   const playSessionId = data.PlaySessionId ?? '';
-  const subtitles = collectSubtitles(source, api.basePath);
+  const subtitles = collectSubtitles(source, api.basePath, params.itemId);
+  // Faixa que o SERVIDOR escolheu pelas preferencias do usuario (SubtitleMode e
+  // SubtitleLanguagePreference). O app nao impoe escolha propria.
+  const defaultSubtitleIndex =
+    source.DefaultSubtitleStreamIndex != null && source.DefaultSubtitleStreamIndex >= 0
+      ? source.DefaultSubtitleStreamIndex
+      : null;
 
-  // TranscodingUrl ja vem pronta e com os parametros certos. Nunca montar
-  // master.m3u8/main.m3u8 a mao: essas rotas nem existem no spec OpenAPI.
-  if (source.TranscodingUrl) {
-    const url = api.basePath + source.TranscodingUrl;
-    const isHls = source.TranscodingSubProtocol === 'hls' || url.includes('.m3u8');
-    say(
-      `playback: ${isHls ? 'HLS' : 'stream'} via transcode · container=${source.TranscodingContainer ?? '?'}`,
+  // So TranscodingUrl. Nunca montar URL de video a mao nem usar MediaSource.Path:
+  // nos itens .strm do catalogo o Path aponta para um endereco que so o servidor
+  // alcanca. Direct play de video nao existe neste aparelho (9 recusas em 9 -
+  // ver deviceProfile.ts), entao sem TranscodingUrl nao ha o que tocar.
+  if (!source.TranscodingUrl) {
+    throw new Error(
+      `servidor nao ofereceu transcode (DirectPlay=${source.SupportsDirectPlay}, ` +
+        `DirectStream=${source.SupportsDirectStream})`,
     );
-    return {
-      url,
-      kind: isHls ? 'hls' : 'direct',
-      playMethod: source.SupportsDirectStream ? PlayMethod.DirectStream : PlayMethod.Transcode,
-      playSessionId,
-      mediaSourceId: source.Id ?? params.itemId,
-      container: source.TranscodingContainer ?? 'ts',
-      runTimeTicks: source.RunTimeTicks ?? 0,
-      startPositionTicks,
-      subtitles,
-    };
   }
 
-  // Direct play: modo URL nativo do Vega, sem MSE. `api_key` vai na query porque
-  // header nao serve para o elemento de midia.
-  const container = source.Container ?? 'mp4';
-  const url = api.getUri(`/Videos/${params.itemId}/stream.${container}`, {
-    static: true,
-    mediaSourceId: source.Id,
-    api_key: api.accessToken,
-    playSessionId,
-  });
-  say(`playback: direct play · container=${container}`);
-
+  // A TranscodingUrl ja vem pronta e com os parametros certos (e com a chave na
+  // query - a unica excecao aceita, porque o servidor a monta assim).
+  const url = api.basePath + source.TranscodingUrl;
+  const isHls = source.TranscodingSubProtocol === 'hls' || url.includes('.m3u8');
+  say(
+    `playback: ${isHls ? 'HLS' : 'stream'} via transcode · container=${source.TranscodingContainer ?? '?'} · ` +
+      `${(bitrate / 1e6).toFixed(1)} Mbit/s · legenda padrao=${defaultSubtitleIndex ?? 'nenhuma'}`,
+  );
   return {
     url,
-    kind: 'direct',
-    playMethod: PlayMethod.DirectPlay,
+    kind: isHls ? 'hls' : 'direct',
+    playMethod: source.SupportsDirectStream ? PlayMethod.DirectStream : PlayMethod.Transcode,
     playSessionId,
     mediaSourceId: source.Id ?? params.itemId,
-    container,
+    container: source.TranscodingContainer ?? 'ts',
     runTimeTicks: source.RunTimeTicks ?? 0,
     startPositionTicks,
     subtitles,
+    defaultSubtitleIndex,
   };
+};
+
+/**
+ * Relista as legendas do item durante a reproducao, SEM novo PlaybackInfo (que
+ * num item do catalogo sondaria o .strm de novo). No catalogo a legenda real
+ * pode chegar depois do inicio do filme.
+ */
+export const refreshSubtitles = async (params: {
+  itemId: string;
+  mediaSourceId: string;
+  userId: string;
+}): Promise<SubtitleTrack[]> => {
+  const api = getApi();
+  const { data } = await getUserLibraryApi(api).getItem({
+    itemId: params.itemId,
+    userId: params.userId,
+  });
+  const source =
+    data.MediaSources?.find(s => s.Id === params.mediaSourceId) ?? data.MediaSources?.[0];
+  if (!source) return [];
+  return collectSubtitles(source, api.basePath, params.itemId, true);
 };
 
 // --- Reportes de progresso ----------------------------------------------------
@@ -243,9 +304,10 @@ type ReportBase = {
   plan: PlaybackPlan;
   positionMs: number;
   paused?: boolean;
+  subtitleStreamIndex?: number | null;
 };
 
-const commonInfo = ({ itemId, plan, positionMs, paused }: ReportBase) => ({
+const commonInfo = ({ itemId, plan, positionMs, paused, subtitleStreamIndex }: ReportBase) => ({
   ItemId: itemId,
   MediaSourceId: plan.mediaSourceId,
   PlaySessionId: plan.playSessionId,
@@ -254,6 +316,8 @@ const commonInfo = ({ itemId, plan, positionMs, paused }: ReportBase) => ({
   IsPaused: paused ?? false,
   IsMuted: false,
   CanSeek: true,
+  // -1 = sem legenda, como o jellyfin-web manda.
+  SubtitleStreamIndex: subtitleStreamIndex ?? -1,
 });
 
 export const reportStart = async (params: ReportBase) => {
@@ -302,8 +366,12 @@ export const reportStopped = async (params: ReportBase) => {
  * `transformResponse` identidade porque o axios tenta parsear como JSON pelo
  * content-type e devolveria o texto mastigado.
  */
-export const fetchSubtitleCues = async (url: string): Promise<Cue[]> => {
+export const fetchSubtitleCues = async (url: string, fresh = false): Promise<Cue[]> => {
   const api = getApi();
+  // "Recarregar legendas": no catalogo o arquivo pode ter mudado no servidor.
+  if (fresh) cueCache.delete(url);
+  const cached = cueCache.get(url);
+  if (cached) return cached;
   // Timeout bem maior que o padrao: numa legenda EMBUTIDA o Jellyfin extrai
   // com ffmpeg na hora do pedido, e a primeira busca de um arquivo grande
   // passou de 15 s no aparelho. Depois disso o servidor serve do cache.

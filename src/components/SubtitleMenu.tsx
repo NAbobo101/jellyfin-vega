@@ -23,15 +23,37 @@ import { colors, font, spacing } from '../theme';
 const VISIBLE_ROWS = 4;
 const ROW_HEIGHT = 46;
 
-type Entry = { key: string; label: string; value: number | null };
+type Entry = { key: string; label: string; value: number | null | 'reload' | 'sync' };
+
+/** "+0,50 s" / "−1,25 s" / "0,00 s". */
+export const formatDelay = (seconds: number) =>
+  `${seconds > 0 ? '+' : seconds < 0 ? '−' : ''}${Math.abs(seconds).toFixed(2).replace('.', ',')} s`;
 
 type Props = {
   tracks: SubtitleTrack[];
   current: number | null;
   onSelect: (streamIndex: number | null) => void;
+  /**
+   * Relista as faixas do item. No catalogo sob demanda a legenda real pode
+   * chegar depois do inicio do filme.
+   */
+  onReload?: () => void;
+  reloading?: boolean;
+  /** Abre a barra de sincronia (o filme volta a rodar enquanto se ajusta). */
+  onSync?: () => void;
+  /** Sincronia atual em segundos (+ = legenda mais tarde). */
+  delay?: number;
 };
 
-export const SubtitleMenu = ({ tracks, current, onSelect }: Props) => {
+export const SubtitleMenu = ({
+  tracks,
+  current,
+  onSelect,
+  onReload,
+  reloading,
+  onSync,
+  delay = 0,
+}: Props) => {
   const entries = useMemo<Entry[]>(
     () => [
       { key: 'off', label: 'Desligada', value: null },
@@ -40,8 +62,15 @@ export const SubtitleMenu = ({ tracks, current, onSelect }: Props) => {
         label: t.label,
         value: t.streamIndex,
       })),
+      // Sincronia so faz sentido com uma legenda ligada.
+      ...(onSync && current != null
+        ? [{ key: 'sync', label: `Sincronia: ${formatDelay(delay)}`, value: 'sync' as const }]
+        : []),
+      ...(onReload
+        ? [{ key: 'reload', label: reloading ? 'Recarregando…' : 'Recarregar legendas', value: 'reload' as const }]
+        : []),
     ],
-    [tracks],
+    [tracks, onReload, reloading, onSync, current, delay],
   );
 
   const inicial = Math.max(
@@ -106,12 +135,32 @@ export const SubtitleMenu = ({ tracks, current, onSelect }: Props) => {
                   os nomes ficarem alinhados. */}
               <Focusable
                 label={entry.label}
-                icon={entry.value === current ? 'check' : undefined}
+                icon={
+                  entry.value === 'reload'
+                    ? 'replay'
+                    : entry.value === 'sync'
+                      ? 'forward'
+                      : entry.value === current
+                        ? 'check'
+                        : undefined
+                }
                 hasTVPreferredFocus={index === inicial}
                 variant="ghost"
                 onFocus={() => aoFocar(index)}
-                onPress={() => onSelect(entry.value)}
-                contentStyle={[styles.item, entry.value !== current && styles.itemIndent]}
+                onPress={() =>
+                  entry.value === 'reload'
+                    ? onReload?.()
+                    : entry.value === 'sync'
+                      ? onSync?.()
+                      : onSelect(entry.value)
+                }
+                contentStyle={[
+                  styles.item,
+                  entry.value !== current &&
+                    entry.value !== 'reload' &&
+                    entry.value !== 'sync' &&
+                    styles.itemIndent,
+                ]}
               />
             </View>
           ))}

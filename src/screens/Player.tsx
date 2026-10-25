@@ -10,7 +10,8 @@ import {
   type HWEvent,
 } from '@amazon-devices/react-native-kepler';
 import { useNavigation, useRoute } from '@amazon-devices/react-navigation__native';
-import { useQuery } from '@tanstack/react-query';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { episodeCode, fetchItem } from '../api/library';
 import {
@@ -22,12 +23,13 @@ import {
   ticksToMs,
   fetchSubtitleCues,
   hasCachedCues,
+  refreshSubtitles,
 } from '../api/playback';
-import type { PlaybackPlan } from '../api/playback';
+import type { PlaybackPlan, SubtitleTrack } from '../api/playback';
 import { say } from '../debug/log';
 import type { Nav, ScreenRoute } from '../navigation';
 import { Focusable } from '../components/Focusable';
-import { SubtitleMenu } from '../components/SubtitleMenu';
+import { SubtitleMenu, formatDelay } from '../components/SubtitleMenu';
 import { VideoHandler } from '../player/VideoHandler';
 import { SubtitleOverlay } from '../player/SubtitleOverlay';
 import { publishTime } from '../player/timeBus';
@@ -45,6 +47,10 @@ const CONTROLS_TIMEOUT_MS = 5000;
 const CONTROLS_THROTTLE_MS = 3000;
 const PROGRESS_REPORT_MS = 10_000;
 const SEEK_STEP_SECONDS = 10;
+/** Passo da sincronia da legenda (direcional esquerda/direita). */
+const SYNC_STEP_SECONDS = 0.25;
+/** A barra de sincronia some sozinha depois deste tempo sem tecla. */
+const SYNC_IDLE_MS = 8000;
 const EVENT_KEY_DOWN = 0;
 
 const formatTime = (seconds: number) => {
@@ -61,6 +67,7 @@ export const Player = () => {
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<ScreenRoute<'Player'>>();
   const userId = useSession(s => s.userId)!;
+  const queryClient = useQueryClient();
   const { width, height } = useWindowDimensions();
 
   const [ready, setReady] = useState(false);
@@ -73,6 +80,75 @@ export const Player = () => {
   const [subtitleStream, setSubtitleStream] = useState<number | null>(null);
   const [cues, setCues] = useState<Cue[]>([]);
   const [subtitleLoading, setSubtitleLoading] = useState(false);
+  // Faixas de legenda: comecam com as do PlaybackInfo e podem ser relistadas
+  // durante o filme ("Recarregar legendas" - no catalogo a legenda chega depois).
+  const [tracks, setTracksState] = useState<SubtitleTrack[]>([]);
+  const tracksRef = useRef<SubtitleTrack[]>([]);
+  const setTracks = useCallback((next: SubtitleTrack[]) => {
+    tracksRef.current = next;
+    setTracksState(next);
+  }, []);
+  // Sincronia da legenda em segundos (+ = legenda mais tarde), ajustada pelo
+  // usuario e lembrada POR TITULO no aparelho: o arquivo de legenda do catalogo
+  // pode ser de outra edicao do filme, e so quem assiste sabe quanto corrigir.
+  const delayKey = `jf:subDelay:${params.id}`;
+  const [subDelay, setSubDelayState] = useState(0);
+  const subDelayRef = useRef(0);
+  const [syncMode, setSyncMode] = useState(false);
+  const syncModeRef = useRef(false);
+  const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    AsyncStorage.getItem(delayKey)
+      .then(saved => {
+        const n = saved != null ? Number(saved) : NaN;
+        if (Number.isFinite(n)) {
+          subDelayRef.current = n;
+          setSubDelayState(n);
+        }
+      })
+      .catch(() => {});
+  }, [delayKey]);
+
+  const changeDelay = useCallback(
+    (step: number) => {
+      const next = Math.max(-60, Math.min(60, Math.round((subDelayRef.current + step) * 100) / 100));
+      subDelayRef.current = next;
+      setSubDelayState(next);
+      void AsyncStorage.setItem(delayKey, String(next)).catch(() => {});
+      say(`legendas: sincronia ${formatDelay(next)}`);
+    },
+    [delayKey],
+  );
+
+  const closeSync = useCallback(() => {
+    syncModeRef.current = false;
+    setSyncMode(false);
+    if (syncTimer.current) clearTimeout(syncTimer.current);
+  }, []);
+
+  const armSync = useCallback(() => {
+    if (syncTimer.current) clearTimeout(syncTimer.current);
+    syncTimer.current = setTimeout(closeSync, SYNC_IDLE_MS);
+  }, [closeSync]);
+  useEffect(
+    () => () => {
+      if (syncTimer.current) clearTimeout(syncTimer.current);
+    },
+    [],
+  );
+
+  // Segundos esperando o primeiro quadro, para a tela "Preparando".
+  const [waitedSeconds, setWaitedSeconds] = useState(0);
+  const waitedRef = useRef(0);
+  useEffect(() => {
+    if (ready) return;
+    const t0 = Date.now();
+    const timer = setInterval(() => {
+      waitedRef.current = Math.round((Date.now() - t0) / 1000);
+      setWaitedSeconds(waitedRef.current);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [ready]);
 
   // O useTVEventHandler do Kepler registra a callback uma vez e o closure nao ve
   // as atualizacoes de estado, entao o menu vive em refs.
@@ -90,11 +166,13 @@ export const Player = () => {
   /**
    * Quanto o stream atual esta adiantado em relacao ao inicio do filme.
    *
-   * Quando mandamos `StartTimeTicks`, o Jellyfin gera um transcode que COMECA
-   * naquele ponto: o `currentTime` que o player devolve volta a zero e passa a
-   * ser relativo ao stream, nao ao filme. Sem somar este offset, o reporte de
-   * progresso grava a posicao errada no servidor e a legenda - cujas cues tem
-   * tempo absoluto - fica fora de sincronia pelo tamanho exato do salto.
+   * Com o Jellyfin 10.11.6, um transcode pedido com `StartTimeTicks` COMECAVA
+   * naquele ponto e o `currentTime` voltava a zero. Com o 10.11.11 a playlist HLS
+   * cobre o filme inteiro e o offset e zero - supor o comportamento antigo fazia o
+   * filme tocar do inicio com o relogio uma hora adiantado. Quem decide e o
+   * VideoHandler, medindo a playlist (`onTimeline`). Sem o offset certo, o
+   * progresso e gravado errado no servidor e a legenda - cujas cues tem tempo
+   * absoluto - sai de sincronia pelo tamanho exato do salto.
    */
   const streamOffsetRef = useRef(0);
 
@@ -178,6 +256,48 @@ export const Player = () => {
    * remocao era certa para o menu de legendas, mas levou o pause junto e
    * ninguem percebeu porque o estado `paused` continuou existindo.
    */
+  // --- relatorios ao servidor ---------------------------------------------------
+  // O servidor depende deles: os jobs pesados so esperam quando veem alguem em
+  // /Sessions, o catalogo sob demanda segura o torrent enquanto o item e
+  // assistido, a retomada so salva posicao com progresso, e o Stopped libera o
+  // transcode. Por isso: Playing assim que ha sessao, Progress a cada 10 s E em
+  // pausa/seek/troca de legenda, Stopped ao sair POR QUALQUER caminho.
+  const stoppedRef = useRef(false);
+  const lastReportRef = useRef(0);
+
+  const reportNow = useCallback(() => {
+    const plan = planRef.current;
+    if (!plan || stoppedRef.current) return;
+    const now = Date.now();
+    // O direcional repete rapido: um relatorio por segundo basta.
+    if (now - lastReportRef.current < 1000) return;
+    lastReportRef.current = now;
+    void reportProgress({
+      itemId: params.id,
+      plan,
+      positionMs: positionRef.current * 1000,
+      paused: pausedRef.current,
+      subtitleStreamIndex: subtitleStreamRef.current,
+    }).catch(() => {});
+  }, [params.id]);
+
+  /** Stopped uma vez so, venha de Voltar, fim do filme, erro ou segundo plano. */
+  const stopReport = useCallback(() => {
+    const plan = planRef.current;
+    if (!plan || stoppedRef.current) return;
+    stoppedRef.current = true;
+    void reportStopped({ itemId: params.id, plan, positionMs: positionRef.current * 1000 })
+      .catch(() => {})
+      .finally(() => {
+        // Posicao salva e "assistido" mudaram no servidor: Detalhes, Home e
+        // "Continuar assistindo" precisam reler. Sem isso mostravam o estado de
+        // ANTES do play (medido: "Assistir" em vez de "Continuar · 6%").
+        for (const key of ['item', 'resume', 'nextUp', 'seriesNextUp', 'episodes', 'latest']) {
+          void queryClient.invalidateQueries({ queryKey: [key] });
+        }
+      });
+  }, [params.id, queryClient]);
+
   const togglePause = useCallback(() => {
     const handler = handlerRef.current;
     if (!handler) return;
@@ -187,7 +307,31 @@ export const Player = () => {
     setPaused(proximo);
     if (proximo) handler.pause();
     else void handler.play();
-  }, [pokeControls]);
+    lastReportRef.current = 0;
+    reportNow();
+  }, [pokeControls, reportNow]);
+
+  /** Seek: relata depois que a posicao nova chegou pelo timeupdate. */
+  const seekAndReport = useCallback(
+    (seconds: number) => {
+      pokeControls();
+      handlerRef.current?.seekBy(seconds);
+      setTimeout(reportNow, 800);
+    },
+    [pokeControls, reportNow],
+  );
+
+  /**
+   * Barra de sincronia: fecha o menu (o filme volta a rodar, e e assim que se
+   * calibra - vendo a fala e a legenda juntas) e passa ← → para o ajuste.
+   */
+  const openSync = useCallback(() => {
+    closeMenu();
+    syncModeRef.current = true;
+    setSyncMode(true);
+    setControlsVisible(false);
+    armSync();
+  }, [closeMenu, armSync]);
 
   // --- saida ------------------------------------------------------------------
   const leave = useCallback(() => {
@@ -195,12 +339,7 @@ export const Player = () => {
     leavingRef.current = true;
 
     const handler = handlerRef.current;
-    const plan = planRef.current;
-    const positionMs = positionRef.current * 1000;
-
-    if (handler && plan) {
-      void reportStopped({ itemId: params.id, plan, positionMs }).catch(() => {});
-    }
+    stopReport();
     handler?.destroy();
     handlerRef.current = null;
 
@@ -208,7 +347,7 @@ export const Player = () => {
     // reproducao com tela preta e so audio.
     setTimeout(() => navigation.goBack(), BACK_DELAY_MS);
     return true;
-  }, [navigation, params.id]);
+  }, [navigation, stopReport]);
 
   // --- montagem ---------------------------------------------------------------
   const cancelledRef = useRef(false);
@@ -221,12 +360,15 @@ export const Player = () => {
   const startPlayback = useCallback(
     async (forceTranscode: boolean, subtitleStreamIndex?: number, resumeAtSeconds?: number) => {
       try {
-        const startTicks =
-          resumeAtSeconds != null
-            ? msToTicks(resumeAtSeconds * 1000)
-            : params.resume
-              ? (itemRef.current?.UserData?.PlaybackPositionTicks ?? 0)
-              : 0;
+        let startTicks = 0;
+        if (resumeAtSeconds != null) {
+          startTicks = msToTicks(resumeAtSeconds * 1000);
+        } else if (params.resume) {
+          // Posicao de AGORA no servidor, nao a do cache: o item em cache pode ser
+          // de antes do ultimo play, e ai o "Continuar" comecava do ponto velho.
+          const fresh = await fetchItem(params.id, userId).catch(() => itemRef.current);
+          startTicks = fresh?.UserData?.PlaybackPositionTicks ?? 0;
+        }
         const plan = await planPlayback({
           itemId: params.id,
           userId,
@@ -236,13 +378,39 @@ export const Player = () => {
         });
         if (cancelledRef.current) return;
         planRef.current = plan;
-        streamOffsetRef.current = ticksToMs(plan.startPositionTicks) / 1000;
+        // Quem decide o offset e o VideoHandler, medindo a playlist (onTimeline).
+        streamOffsetRef.current = 0;
+        positionRef.current = ticksToMs(startTicks) / 1000;
+        // Zera o barramento: senao a legenda nova seria avaliada no tempo do
+        // filme anterior ate o primeiro timeupdate.
+        publishTime(positionRef.current);
+
+        // Playing JA, antes do primeiro segmento: num item do catalogo a espera
+        // pode passar de um minuto, e e por /Sessions que o servidor sabe que ha
+        // alguem assistindo.
+        stoppedRef.current = false;
+        void reportStart({
+          itemId: params.id,
+          plan,
+          positionMs: positionRef.current * 1000,
+        }).catch(() => {});
+
+        setTracks(plan.subtitles);
+        // Legenda padrao: a que o SERVIDOR escolheu pelas preferencias do usuario
+        // (SubtitleMode, SubtitleLanguagePreference). So na abertura - numa
+        // recarga para queimar legenda de imagem, quem escolheu foi o usuario.
+        if (subtitleStreamIndex === undefined && plan.defaultSubtitleIndex != null) {
+          applySubtitleRef.current?.(plan.defaultSubtitleIndex, plan.subtitles);
+        }
 
         const handler = new VideoHandler(plan, {
           onReady: () => !cancelledRef.current && setReady(true),
           onBuffering: value => !cancelledRef.current && setBuffering(value),
           onEnded: () => leave(),
-          onError: message => !cancelledRef.current && setError(message),
+          onError: message => {
+            stopReport();
+            if (!cancelledRef.current) setError(message);
+          },
           onSourceUnsupported: () => {
             // Uma tentativa so: se o transcode tambem falhar, e erro de verdade.
             if (cancelledRef.current || triedTranscodeRef.current) {
@@ -257,6 +425,9 @@ export const Player = () => {
             setBuffering(true);
             void startPlayback(true);
           },
+          onTimeline: offset => {
+            streamOffsetRef.current = offset;
+          },
           onTime: seconds => {
             // Daqui para fora tudo trabalha em tempo de FILME, nao de stream.
             const absoluto = seconds + streamOffsetRef.current;
@@ -270,19 +441,69 @@ export const Player = () => {
         handlerRef.current = handler;
         await handler.start();
       } catch (err: any) {
+        stopReport();
         if (!cancelledRef.current) setError(String(err?.message ?? err));
         say(`player: falha ao preparar: ${err?.message ?? err}`);
       }
     },
-    [params.id, params.resume, userId, leave],
+    [params.id, params.resume, userId, leave, stopReport, setTracks],
   );
+
+  /**
+   * Liga uma faixa SEM mexer no menu nem na pausa: legenda padrao na abertura e
+   * recarga. Faixa de imagem nao tem o que buscar - na abertura o servidor ja a
+   * queima no transcode.
+   */
+  const applySubtitleRef = useRef<
+    ((index: number, list?: SubtitleTrack[], fresh?: boolean) => void) | null
+  >(null);
+  applySubtitleRef.current = (index, list = tracksRef.current, fresh = false) => {
+    const track = list.find(t => t.streamIndex === index);
+    if (!track) return;
+    subtitleStreamRef.current = index;
+    setSubtitleStream(index);
+    if (track.delivery !== 'external' || !track.url) return;
+    say(`legendas: ligando faixa ${index} (${track.language || track.label})`);
+    setCues([]);
+    setSubtitleLoading(true);
+    void fetchSubtitleCues(track.url, fresh)
+      .then(setCues)
+      .catch(err => say(`legendas: falha ao buscar: ${err?.message ?? err}`))
+      .finally(() => setSubtitleLoading(false));
+  };
+
+  /**
+   * "Recarregar legendas": relista as faixas do item e busca de novo a ativa. No
+   * catalogo a legenda real pode chegar depois do inicio (e e uma faixa so).
+   */
+  const reloadSubtitles = useCallback(async () => {
+    const plan = planRef.current;
+    if (!plan) return;
+    setSubtitleLoading(true);
+    try {
+      const fresh = await refreshSubtitles({
+        itemId: params.id,
+        mediaSourceId: plan.mediaSourceId,
+        userId,
+      });
+      setTracks(fresh);
+      say(`legendas: recarregadas, ${fresh.length} faixa(s)`);
+      const current = subtitleStreamRef.current;
+      if (current != null) applySubtitleRef.current?.(current, fresh, true);
+    } catch (err: any) {
+      say(`legendas: falha ao recarregar: ${err?.message ?? err}`);
+    } finally {
+      setSubtitleLoading(false);
+    }
+  }, [params.id, userId, setTracks]);
 
   const chooseSubtitle = useCallback(
     (streamIndex: number | null) => {
-      const handler = handlerRef.current;
       pokeControls();
       subtitleStreamRef.current = streamIndex;
       setSubtitleStream(streamIndex);
+      lastReportRef.current = 0;
+      reportNow();
 
       if (streamIndex === null) {
         setCues([]);
@@ -291,7 +512,7 @@ export const Player = () => {
         return;
       }
 
-      const track = handler?.listTextTracks().find(t => t.streamIndex === streamIndex);
+      const track = tracksRef.current.find(t => t.streamIndex === streamIndex);
       if (!track) {
         closeMenu();
         return;
@@ -328,7 +549,7 @@ export const Player = () => {
       closeMenu();
       restartWithSubtitleRef.current?.(streamIndex);
     },
-    [closeMenu, pokeControls],
+    [closeMenu, pokeControls, reportNow],
   );
 
   // Legenda de imagem exige um novo PlaybackInfo: o servidor queima a faixa no
@@ -337,6 +558,8 @@ export const Player = () => {
   const restartWithSubtitle = useCallback(
     (streamIndex: number) => {
       const at = positionRef.current;
+      // A sessao antiga acaba aqui (outro PlaySessionId vem no novo PlaybackInfo).
+      stopReport();
       handlerRef.current?.destroy();
       handlerRef.current = null;
       startedRef.current = false;
@@ -344,7 +567,7 @@ export const Player = () => {
       setBuffering(true);
       void startPlayback(true, streamIndex, at);
     },
-    [startPlayback],
+    [startPlayback, stopReport],
   );
   restartWithSubtitleRef.current = restartWithSubtitle;
 
@@ -369,10 +592,10 @@ export const Player = () => {
     const plan = planRef.current;
     if (!plan) return;
 
-    void reportStart({ itemId: params.id, plan, positionMs: positionRef.current * 1000 }).catch(
-      () => {},
-    );
+    // O Playing ja saiu em startPlayback, antes do primeiro segmento.
+    say(`player: primeiro quadro apos ${waitedRef.current} s de espera`);
     const timer = setInterval(() => {
+      if (stoppedRef.current) return;
       const paused = handlerRef.current?.paused ?? false;
       // Loga a posicao junto: e a prova barata de que a reproducao avanca de
       // verdade, e nao so de que o timer esta correndo.
@@ -382,6 +605,7 @@ export const Player = () => {
         plan,
         positionMs: positionRef.current * 1000,
         paused,
+        subtitleStreamIndex: subtitleStreamRef.current,
       }).catch(() => {});
     }, PROGRESS_REPORT_MS);
 
@@ -414,6 +638,33 @@ export const Player = () => {
       return;
     }
 
+    // Barra de sincronia aberta: ← → ajustam a legenda em vez de andar no filme.
+    // Qualquer outra tecla so fecha a barra - inclusive Voltar, que aqui NAO sai
+    // do player: quem acabou de calibrar nao quer perder o filme por um toque.
+    if (syncModeRef.current) {
+      switch (evt.eventType) {
+        case 'left':
+        case 'rewind':
+        case 'mediaRewind':
+        case 'skip_backward':
+          // Legenda atrasada em relacao a fala: trazer para antes.
+          changeDelay(-SYNC_STEP_SECONDS);
+          armSync();
+          return;
+        case 'right':
+        case 'forward':
+        case 'fastForward':
+        case 'mediaFastForward':
+        case 'skip_forward':
+          changeDelay(SYNC_STEP_SECONDS);
+          armSync();
+          return;
+        default:
+          closeSync();
+          return;
+      }
+    }
+
     switch (evt.eventType) {
       // Nomes MEDIDOS no controle fisico deste aparelho, lidos do log de
       // teclas nao tratadas: o botao central manda `kpenter` (nao `enter`,
@@ -431,37 +682,30 @@ export const Player = () => {
         leave();
         return;
       case 'up':
-        // Abre o menu de legendas apenas se houver faixas. O foco inicial vem do
+        // Abre o menu de legendas mesmo sem faixas: ele tem "Recarregar", e no
+        // catalogo a legenda pode chegar depois do inicio. O foco inicial vem do
         // hasTVPreferredFocus na faixa ativa.
-        if ((handler?.listTextTracks().length ?? 0) > 0) {
-          openMenu();
-          setControlsVisible(true);
-        } else {
-          say('player: nenhuma legenda disponivel neste item');
-        }
+        openMenu();
+        setControlsVisible(true);
         return;
       // Os botoes dedicados do controle mandam `rewind` e `forward` - nomes
       // MEDIDOS no log de teclas nao tratadas, nao adivinhados. Ate agora so o
       // direcional andava no tempo, e quem apertava os botoes de avancar e
       // retroceder nao via nada acontecer.
+      // `skip_backward`/`skip_forward`: os botoes de pular deste controle, tambem
+      // lidos do log ("tecla nao tratada") - antes nao faziam nada.
       case 'rewind':
       case 'mediaRewind':
-        pokeControls();
-        handler?.seekBy(-SEEK_STEP_SECONDS);
+      case 'skip_backward':
+      case 'left':
+        seekAndReport(-SEEK_STEP_SECONDS);
         return;
       case 'forward':
       case 'fastForward':
       case 'mediaFastForward':
-        pokeControls();
-        handler?.seekBy(SEEK_STEP_SECONDS);
-        return;
-      case 'left':
-        pokeControls();
-        handler?.seekBy(-SEEK_STEP_SECONDS);
-        return;
+      case 'skip_forward':
       case 'right':
-        pokeControls();
-        handler?.seekBy(SEEK_STEP_SECONDS);
+        seekAndReport(SEEK_STEP_SECONDS);
         return;
       default:
         // Descobrir nomes de tecla que ainda nao conhecemos (o controle fisico
@@ -529,7 +773,7 @@ export const Player = () => {
             onSurfaceViewCreated={onSurfaceCreated}
             onSurfaceViewDestroyed={onSurfaceDestroyed}
           />
-          <SubtitleOverlay cues={cues} />
+          <SubtitleOverlay cues={cues} delay={subDelay} />
           {subtitleLoading ? (
             <View style={styles.subtitleLoading}>
               <Text style={styles.subtitleLoadingText}>Carregando legenda…</Text>
@@ -541,6 +785,16 @@ export const Player = () => {
       {buffering ? (
         <View style={styles.buffering}>
           <ActivityIndicator size="large" color={colors.accent} />
+          {/* Antes do primeiro quadro a espera pode passar de um minuto (item do
+              catalogo). Mostrar que esta andando e como cancelar. */}
+          {!ready ? (
+            <>
+              <Text style={styles.preparing}>
+                Preparando o vídeo{waitedSeconds >= 3 ? ` · ${waitedSeconds} s` : '…'}
+              </Text>
+              <Text style={styles.preparingHint}>Voltar cancela</Text>
+            </>
+          ) : null}
         </View>
       ) : null}
 
@@ -582,10 +836,21 @@ export const Player = () => {
 
       {subtitleMenu ? (
         <SubtitleMenu
-          tracks={handlerRef.current?.listTextTracks() ?? []}
+          tracks={tracks}
           current={subtitleStream}
           onSelect={chooseSubtitle}
+          onReload={() => void reloadSubtitles()}
+          reloading={subtitleLoading}
+          onSync={openSync}
+          delay={subDelay}
         />
+      ) : null}
+
+      {syncMode ? (
+        <View style={styles.syncBar} pointerEvents="none">
+          <Text style={styles.syncValue}>Legenda {formatDelay(subDelay)}</Text>
+          <Text style={styles.syncHint}>←  adiantar  ·  atrasar  →  ·  OK confirma</Text>
+        </View>
       ) : null}
     </View>
   );
@@ -621,6 +886,8 @@ const styles = StyleSheet.create({
     zIndex: 5,
   },
   pauseIcon: { width: 34, height: 34, tintColor: '#ffffff' },
+  preparing: { color: colors.text, fontSize: font.body, marginTop: spacing.md },
+  preparingHint: { color: colors.textDim, fontSize: font.small, marginTop: spacing.xs },
   controls: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 200, zIndex: 5 },
   // Degrade do transparente ao preto: os controles ficam legiveis sem tampar o
   // filme com um retangulo.
@@ -672,6 +939,22 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     overflow: 'hidden',
   },
+  // No topo: embaixo fica a propria legenda, que e o que se esta olhando.
+  syncBar: {
+    position: 'absolute',
+    top: spacing.xl,
+    alignSelf: 'center',
+    alignItems: 'center',
+    backgroundColor: 'rgba(20,20,20,0.9)',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+    zIndex: 6,
+  },
+  syncValue: { color: colors.text, fontSize: font.heading, fontWeight: '600' },
+  syncHint: { color: colors.textDim, fontSize: font.tiny + 1, marginTop: 2 },
   errorScreen: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: spacing.xl },
   errorTitle: { color: colors.text, fontSize: font.title, fontWeight: 'bold' },
   errorBody: {
