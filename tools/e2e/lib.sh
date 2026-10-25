@@ -132,6 +132,77 @@ home_row() {
   since_mark | grep -qa "encaixa linha $linha"
 }
 
+# --- OK protegido ----------------------------------------------------------------------
+# O unico item que pode tocar: "A Noite dos Mortos-Vivos" (dominio publico). Os outros
+# do catalogo baixam de tracker privado - um PlaybackInfo num deles ja dispara o
+# download sob demanda no servidor (aconteceu na primeira rodada desta bateria, com
+# um OK dado "as cegas" depois de o foco ir parar noutro lugar).
+TEST_ITEM=55735f9ef2e0ecfdfe860a547458f66d
+
+# Onde o app esta agora: a ultima linha do log inteiro que marca uma tela.
+current_screen() {
+  log_lines | grep -aoE 'tela (Details: id=[0-9a-f]+|Library|Search|Settings)|Home pronta|foco: (home|biblioteca|busca|detalhes) restaurando|player: primeiro quadro|playback: PlaybackInfo|mem Player saida' | tail -1
+}
+
+# Todo OK da bateria passa por aqui. Em Detalhes o botao focado ao abrir e
+# "Assistir"/"Continuar": em Detalhes de qualquer item que nao seja o de teste, o OK
+# e RECUSADO, conta como falha e a bateria volta uma tela.
+enter() {
+  sleep 0.6   # o log da tela recem-aberta chega uns 100-500 ms depois da tecla
+  local scr last_details
+  scr=$(current_screen)
+  case "$scr" in
+    "tela Details"*|"foco: detalhes restaurando")
+      last_details=$(log_lines | grep -aoE 'tela Details: id=[0-9a-f]+' | tail -1)
+      if [ "$last_details" != "tela Details: id=$TEST_ITEM" ]; then
+        report "  BLOQUEADO OK em Detalhes de outro item (${last_details#tela Details: }) - nada tocado, voltando"
+        FAILS=$((FAILS + 1))
+        key KEY_BACK 2
+        return 1
+      fi
+      ;;
+  esac
+  key KEY_ENTER "${1:-1.2}"
+}
+
+fail() { report "  FALHA $*"; FAILS=$((FAILS + 1)); CHECKS=$((CHECKS + 1)); }
+
+# --- barra da biblioteca e menus (pelo foco no log) ------------------------------------
+lib_focus() { since_mark | grep -aoE 'library: foco (Buscar|Ordem|Mostrar|Genero|Limpar|campo de busca)' | tail -1 | sed 's/library: foco //'; }
+lib_index() { case "$1" in Buscar | "campo de busca") echo 0 ;; Ordem) echo 1 ;; Mostrar) echo 2 ;; Genero) echo 3 ;; Limpar) echo 4 ;; *) echo -1 ;; esac; }
+
+# Leva o foco ate um botao da barra (Buscar, Ordem, Mostrar, Genero, Limpar).
+lib_bar_to() {
+  local alvo="$1" n=0 foco=""
+  mark
+  while [ -z "$foco" ] && [ "$n" -lt 3 ]; do
+    key KEY_UP 1.3
+    foco=$(lib_focus)
+    n=$((n + 1))
+  done
+  [ -z "$foco" ] && return 1
+  n=0
+  while [ "$foco" != "$alvo" ] && [ "$n" -lt 6 ]; do
+    if [ "$(lib_index "$foco")" -gt "$(lib_index "$alvo")" ]; then key KEY_LEFT 1.2; else key KEY_RIGHT 1.2; fi
+    foco=$(lib_focus)
+    n=$((n + 1))
+  done
+  [ "$foco" = "$alvo" ]
+}
+
+# Num menu que acabou de abrir: espera ele abrir, desce ate a opcao e da OK.
+menu_pick() { # menu_pick "Titulo do menu" "Rotulo da opcao"
+  local titulo="$1" alvo="$2" n=0
+  wait_for "menu: $titulo aberto" 12 || return 1
+  menu_focus() { since_mark | grep -aoE 'menu: foco .*' | tail -1; }
+  while [ "$(menu_focus)" != "menu: foco $alvo" ] && [ "$n" -lt 25 ]; do
+    key KEY_DOWN 0.9
+    n=$((n + 1))
+  done
+  [ "$(menu_focus)" = "menu: foco $alvo" ] || return 1
+  enter 2.5
+}
+
 # --- memoria -------------------------------------------------------------------------
 # Lista "tag heap" das linhas "mem ..." do passo.
 mem_lines() { since_mark | grep -a 'mem ' | sed -E 's/^.*mem (.*): heap=([0-9.]+)MB vivo=([0-9.]+)MB.*/\1 heap=\2 vivo=\3/'; }
