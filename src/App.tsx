@@ -11,6 +11,7 @@ import { createStackNavigator } from '@amazon-devices/react-navigation__stack';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { getUserApi } from '@jellyfin/sdk/lib/utils/api/user-api';
 
+import { postCapabilities } from './api/auth';
 import { buildApi, clearApi, getApi, setUnauthorizedHandler } from './api/client';
 import { installGlobalErrorReporter, say } from './debug/log';
 import { runBackInterceptor } from './hooks/backInterceptor';
@@ -90,6 +91,10 @@ export const App = () => {
       .getCurrentUser()
       .then(res => say(`sessao valida: ${res.data.Name}`))
       .catch(err => say(`validacao de sessao falhou: ${err?.message ?? err}`));
+    // Roda tambem logo depois do login (o accessToken muda), entao cobre os dois.
+    postCapabilities(getApi())
+      .then(() => say('capacidades enviadas'))
+      .catch(err => say(`capacidades falharam: ${err?.message ?? err}`));
   }, [hydrated, serverUrl, accessToken, deviceId]);
 
   // O React Navigation escuta o BackHandler de 'react-native', que e inerte no

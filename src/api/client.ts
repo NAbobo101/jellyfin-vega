@@ -9,7 +9,13 @@ import { say } from '../debug/log';
 
 export const CLIENT_NAME = 'Jellyfin Vega';
 export const CLIENT_VERSION = '0.1.0';
-const DEVICE_NAME = 'Fire TV Stick HD';
+
+// O simulador do navegador (tools/websim) define este nome no build do Vite. Sem
+// isso ele se apresentava ao servidor como "Fire TV Stick HD", e nos logs os plays
+// dele - que saem pela VPS - pareciam a TV alternando entre tunel e LAN.
+declare const __JF_DEVICE_NAME__: string | undefined;
+export const DEVICE_NAME =
+  typeof __JF_DEVICE_NAME__ !== 'undefined' ? __JF_DEVICE_NAME__ : 'Fire TV Stick HD';
 
 /** O axios do @jellyfin/sdk vem SEM timeout: numa LAN uma porta morta trava 75-120s. */
 const REQUEST_TIMEOUT_MS = 15_000;
