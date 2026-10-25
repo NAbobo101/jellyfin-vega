@@ -48,6 +48,7 @@ export const say = (msg: string) => {
 const LAG_TICK_MS = 250;
 const LAG_WINDOW_MS = 10_000;
 const LAG_REPORT_MS = 150;
+const LAG_SPIKE_MS = 400;
 
 const startLagMonitor = () => {
   lagMonitorStarted = true;
@@ -56,8 +57,11 @@ const startLagMonitor = () => {
   let maxLag = 0;
   setInterval(() => {
     const now = Date.now();
-    maxLag = Math.max(maxLag, now - expected);
+    const lag = now - expected;
+    maxLag = Math.max(maxLag, lag);
     expected = now + LAG_TICK_MS;
+    // Travamento grande vai na hora, para cruzar com o que o app fazia.
+    if (lag >= LAG_SPIKE_MS) say(`jank: pico de ${lag} ms`);
     if (now - windowStart >= LAG_WINDOW_MS) {
       if (maxLag >= LAG_REPORT_MS) say(`jank: thread de JS travou ${maxLag} ms (pior dos ultimos 10 s)`);
       maxLag = 0;

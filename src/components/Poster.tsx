@@ -65,7 +65,11 @@ const PosterCard = ({
       onFocus={handleFocus}
       onBlur={handleBlur}
       hasTVPreferredFocus={hasTVPreferredFocus}
-      style={{ width: size.width, marginRight: CARD_GAP }}>
+      // Altura FIXA, com ou sem a segunda linha (ano): medido na TV, cartoes sem
+      // ano deixavam linhas da grade mais baixas, o FlashList corrigia a posicao
+      // das linhas de cima ao subir, e o foco pulava de linha (39, 38, 28, 37...)
+      // com a thread de JS travada ate 2,9 s re-renderizando janelas inteiras.
+      style={{ width: size.width, height: cardBlockHeight(shape), marginRight: CARD_GAP }}>
       <Animated.View
         style={[
           styles.art,

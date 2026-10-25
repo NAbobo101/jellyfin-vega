@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Dimensions, StyleSheet, Text, View } from 'react-native';
-import { FlashList } from '@shopify/flash-list';
+import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import { FocusManager, TVFocusGuideView, TextInput } from '@amazon-devices/react-native-kepler';
 import { useNavigation, useRoute } from '@amazon-devices/react-navigation__native';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
@@ -38,6 +38,12 @@ const FOCUS_ROOM = spacing.sm + 2;
 const SEARCH_DEBOUNCE_MS = 600;
 /** Espera antes de devolver o foco a um botao (o nativo precisa desmontar o menu). */
 const REFOCUS_DELAY_MS = 120;
+/**
+ * Rolagem da grade ao trocar de linha. Medido na TV, descendo 40 e subindo 45:
+ * animada, 8 picos de 400-990 ms de JS travado (cada passo da animacao recalcula
+ * a janela do FlashList); sem animacao, 5-6 picos, o pior de 800 ms.
+ */
+const GRID_SCROLL_ANIMATED = false;
 
 const NOUNS: Record<string, [string, string]> = {
   movies: ['filme', 'filmes'],
@@ -200,6 +206,8 @@ export const Library = () => {
   // O primeiro cartao recebe o foco so ao ENTRAR na tela. Trocar o filtro
   // remonta a grade, e o foco preferido roubaria o foco do botao do filtro.
   const gridEnteredRef = useRef(false);
+  // Linha da grade com foco, para cruzar com os travamentos no log dos testes.
+  const gridRowRef = useRef(-1);
 
   // O objeto `query` do useInfiniteQuery ganha identidade nova a cada render
   // (isFetching alterna), entao nao pode entrar nas deps do renderItem: isso
@@ -213,6 +221,8 @@ export const Library = () => {
     fetchNext: query.fetchNextPage,
   };
 
+  const listRef = useRef<FlashListRef<BaseItemDto>>(null);
+
   // Paginacao disparada pela proximidade do FOCO, nao pelo scroll: numa TV o
   // usuario navega com o direcional e o onEndReached sozinho chega tarde demais.
   const renderItem = useCallback(
@@ -221,6 +231,17 @@ export const Library = () => {
         style={styles.cell}
         onFocus={() => {
           gridEnteredRef.current = true;
+          const row = Math.floor(index / COLUMNS);
+          if (row !== gridRowRef.current) {
+            gridRowRef.current = row;
+            say(`library: grade linha ${row}`);
+            // A rolagem segue o foco a partir do JS: a linha focada fica sempre
+            // perto do topo. Deixada so com a rolagem nativa do foco, a janela do
+            // FlashList ficava para tras ao subir rapido, a linha focada saia
+            // dela e a celula focada era reciclada para outro item (medido: o
+            // foco "pulava" 27 -> 40, 23 -> 34...).
+            listRef.current?.scrollToIndex({ index, viewPosition: 0.15, animated: GRID_SCROLL_ANIMATED });
+          }
           const { count, hasNext, fetching, fetchNext } = paging.current;
           if (index >= count - COLUMNS * 2 && hasNext && !fetching) {
             void fetchNext();
@@ -346,6 +367,7 @@ export const Library = () => {
 
       <TVFocusGuideView autoFocus style={styles.guide}>
         <FlashList
+          ref={listRef}
           data={items}
           renderItem={renderItem}
           keyExtractor={(item, index) => item.Id ?? `cell-${index}`}
