@@ -12,8 +12,10 @@ import {
 import { useNavigation, useRoute } from '@amazon-devices/react-navigation__native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import type { BaseItemDto } from '@jellyfin/sdk/lib/generated-client/models';
 
 import { episodeCode, fetchItem } from '../api/library';
+import { fetchAutoplay, fetchNextEpisode, fetchSegments, markPlayed } from '../api/segments';
 import {
   planPlayback,
   reportProgress,
@@ -34,8 +36,23 @@ import { VideoHandler } from '../player/VideoHandler';
 import { SubtitleOverlay } from '../player/SubtitleOverlay';
 import { publishTime } from '../player/timeBus';
 import type { Cue } from '../player/subtitles';
+import {
+  SKIPPABLE,
+  SKIPPED_LABEL,
+  SKIP_LABEL,
+  UNDO_LABEL,
+  episodeTag,
+  nextAutoRun,
+  nextTriggerAt,
+  shouldAskStillWatching,
+  skippableAt,
+  type Segment,
+  type SegmentKind,
+} from '../player/segments';
+import { NextUpCard, SkipOverlay } from '../player/SegmentOverlays';
 import { icons, type IconName } from '../assets';
 import { Fade } from '../components/Fade';
+import { skipKeyOf, usePlaybackPrefs } from '../store/playbackPrefs';
 import { useSession } from '../store/session';
 import { colors, font, spacing } from '../theme';
 
@@ -60,7 +77,16 @@ const SEEK_LANDED_SECONDS = 3;
 const SYNC_STEP_SECONDS = 0.25;
 /** A barra de sincronia some sozinha depois deste tempo sem tecla. */
 const SYNC_IDLE_MS = 8000;
+/** O botao de pular (e o aviso do pulo automatico) some sozinho depois disto. */
+const SKIP_VISIBLE_MS = 8000;
+/** Contagem do autoplay no cartao do proximo episodio. */
+const NEXT_COUNTDOWN_SECONDS = 10;
 const EVENT_KEY_DOWN = 0;
+
+const MOVIE_SKIPPABLE: SegmentKind[] = [...SKIPPABLE, 'Outro'];
+
+type SkipState = { segment: Segment; mode: 'ask' | 'skipped' };
+type CardState = { kind: 'next' | 'still' };
 
 const formatTime = (seconds: number) => {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -211,7 +237,64 @@ export const Player = () => {
    */
   const pausadoPeloMenuRef = useRef(false);
 
+  // --- trechos: pular introducao/resumo/previa -----------------------------------
+  /** Buscados UMA vez por montagem, em paralelo ao PlaybackInfo. Vazio = sem botao. */
+  const segmentsRef = useRef<Segment[]>([]);
+  /** Trechos cujo botao ja apareceu (ou ja pulados): nao voltam no mesmo trecho. */
+  const dismissedRef = useRef(new Set<string>());
+  /** Trechos que o usuario preferiu assistir ao desfazer o pulo automatico. */
+  const keepRef = useRef(new Set<string>());
+  const [skip, setSkipState] = useState<SkipState | null>(null);
+  const skipRef = useRef<SkipState | null>(null);
+  const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const hideSkip = useCallback((why: string | null) => {
+    if (skipTimerRef.current) clearTimeout(skipTimerRef.current);
+    skipTimerRef.current = null;
+    if (!skipRef.current) return;
+    if (why) say(`segmento: botao sumiu (${why})`);
+    skipRef.current = null;
+    setSkipState(null);
+  }, []);
+
+  const showSkip = useCallback(
+    (next: SkipState) => {
+      if (skipTimerRef.current) clearTimeout(skipTimerRef.current);
+      skipRef.current = next;
+      setSkipState(next);
+      skipTimerRef.current = setTimeout(() => hideSkip('8 s'), SKIP_VISIBLE_MS);
+    },
+    [hideSkip],
+  );
+
+  // --- proximo episodio ------------------------------------------------------------
+  /** So metadados, da lista de episodios. O stream do proximo so e pedido depois de confirmado. */
+  const nextRef = useRef<BaseItemDto | null>(null);
+  const [nextEpisode, setNextEpisode] = useState<BaseItemDto | null>(null);
+  const [autoplay, setAutoplay] = useState(false);
+  const autoplayRef = useRef(false);
+  const [card, setCardState] = useState<CardState | null>(null);
+  const cardRef = useRef<CardState | null>(null);
+  /** O cartao ja apareceu neste trecho final; rearma se o usuario voltar para antes do gatilho. */
+  const cardDoneRef = useRef(false);
+  const [countdown, setCountdown] = useState(NEXT_COUNTDOWN_SECONDS);
+  const countdownRef = useRef(NEXT_COUNTDOWN_SECONDS);
+  /** Alguma tecla neste episodio? Zera a conta do "Ainda esta assistindo?". */
+  const interactedRef = useRef(false);
+  /** Trocando de episodio (ou saindo pelos creditos do filme): teclas e trechos param. */
+  const advancingRef = useRef(false);
+  /** Quantos episodios seguidos entraram por autoplay ate este. */
+  const autoRun = params.autoRun ?? 0;
+
+  const closeCard = useCallback((why: string | null) => {
+    if (!cardRef.current) return;
+    if (why) say(`proximo: cancelado (${why})`);
+    cardRef.current = null;
+    setCardState(null);
+  }, []);
+
   const openMenu = useCallback(() => {
+    hideSkip('menu');
     menuOpenRef.current = true;
     setSubtitleMenu(true);
     if (!pausedRef.current) {
@@ -220,7 +303,7 @@ export const Player = () => {
       setPaused(true);
       handlerRef.current?.pause();
     }
-  }, []);
+  }, [hideSkip]);
 
   /** `manterPausado` para quando a legenda escolhida ainda esta carregando. */
   const closeMenu = useCallback((manterPausado = false) => {
@@ -303,22 +386,34 @@ export const Player = () => {
     }).catch(() => {});
   }, [params.id]);
 
-  /** Stopped uma vez so, venha de Voltar, fim do filme, erro ou segundo plano. */
-  const stopReport = useCallback(() => {
-    const plan = planRef.current;
-    if (!plan || stoppedRef.current) return;
-    stoppedRef.current = true;
-    void reportStopped({ itemId: params.id, plan, positionMs: positionRef.current * 1000 })
-      .catch(() => {})
-      .finally(() => {
-        // Posicao salva e "assistido" mudaram no servidor: Detalhes, Home e
-        // "Continuar assistindo" precisam reler. Sem isso mostravam o estado de
-        // ANTES do play (medido: "Assistir" em vez de "Continuar · 6%").
-        for (const key of ['item', 'resume', 'nextUp', 'seriesNextUp', 'episodes', 'latest']) {
-          void queryClient.invalidateQueries({ queryKey: [key] });
-        }
-      });
-  }, [params.id, queryClient]);
+  // Posicao salva e "assistido" mudaram no servidor: Detalhes, Home e
+  // "Continuar assistindo" precisam reler. Sem isso mostravam o estado de
+  // ANTES do play (medido: "Assistir" em vez de "Continuar · 6%").
+  const refreshLists = useCallback(() => {
+    for (const key of ['item', 'resume', 'nextUp', 'seriesNextUp', 'episodes', 'latest']) {
+      void queryClient.invalidateQueries({ queryKey: [key] });
+    }
+  }, [queryClient]);
+
+  /**
+   * Stopped uma vez so, venha de Voltar, fim do filme, erro ou segundo plano.
+   * Devolve a promessa para quem precisa da ordem (proximo episodio: Stopped
+   * antes de marcar assistido e antes do PlaybackInfo novo).
+   */
+  const stopReport = useCallback(
+    /** `refresh: false`: quem chama ainda vai marcar assistido e relê as listas depois. */
+    (refresh = true): Promise<void> => {
+      const plan = planRef.current;
+      if (!plan || stoppedRef.current) return Promise.resolve();
+      stoppedRef.current = true;
+      return reportStopped({ itemId: params.id, plan, positionMs: positionRef.current * 1000 })
+        .catch(() => {})
+        .finally(() => {
+          if (refresh) refreshLists();
+        });
+    },
+    [params.id, refreshLists],
+  );
 
   const togglePause = useCallback(() => {
     const handler = handlerRef.current;
@@ -406,6 +501,228 @@ export const Player = () => {
     return true;
   }, [navigation, stopReport]);
 
+  // --- trechos e proximo episodio: acoes ---------------------------------------------
+  /** Duracao do filme inteiro. Item do catalogo vem SEM RunTimeTicks nos metadados: a do stream vale. */
+  const runtimeSeconds = useCallback(
+    () => ticksToMs(planRef.current?.runTimeTicks ?? 0) / 1000 || handlerRef.current?.duration || 0,
+    [],
+  );
+
+  /**
+   * Um seek so, pelo mesmo caminho do scrubbing: o pendente morre aqui e o alvo
+   * vai direto ao player. A espera longa e a uma tentativa do hls.js continuam
+   * valendo - nada aqui repete pedido.
+   */
+  const seekOnce = useCallback(
+    (target: number) => {
+      if (seekTimerRef.current) clearTimeout(seekTimerRef.current);
+      seekTimerRef.current = null;
+      scrubTargetRef.current = target;
+      setPosition(target);
+      commitSeek();
+    },
+    [commitSeek],
+  );
+
+  const skipSegment = useCallback(
+    (seg: Segment, origem: 'OK' | 'auto') => {
+      if (!handlerRef.current || leavingRef.current) return;
+      say(`segmento: pulando ${seg.kind} para ${seg.end.toFixed(1)}s (${origem})`);
+      seekOnce(seg.end);
+      if (origem === 'auto') showSkip({ segment: seg, mode: 'skipped' });
+      else hideSkip(null);
+    },
+    [seekOnce, showSkip, hideSkip],
+  );
+
+  /** "Pular creditos" de filme: leva ao fim - Stopped, assistido e sai. */
+  const finishMovie = useCallback(() => {
+    if (leavingRef.current || advancingRef.current) return;
+    advancingRef.current = true;
+    hideSkip(null);
+    say('segmento: pulando creditos do filme (fim)');
+    handlerRef.current?.pause();
+    void (async () => {
+      await stopReport(false);
+      try {
+        await markPlayed(params.id, userId);
+        say('segmento: filme marcado como assistido');
+      } catch (err: any) {
+        say(`segmento: falha ao marcar como assistido (HTTP ${err?.response?.status ?? '-'})`);
+      }
+      refreshLists();
+      leave();
+    })();
+  }, [hideSkip, stopReport, params.id, userId, refreshLists, leave]);
+
+  /** OK no botao. Um OK so: a repeticao do controle chega com o botao ja fechado. */
+  const pressSkip = useCallback(() => {
+    const current = skipRef.current;
+    if (!current) return;
+    const seg = current.segment;
+    if (current.mode === 'skipped') {
+      // Desfaz o pulo automatico: volta ao inicio, e este trecho nao pula mais sozinho.
+      keepRef.current.add(seg.id);
+      hideSkip(null);
+      say(`segmento: voltando ao inicio de ${seg.kind} (${seg.start.toFixed(1)}s)`);
+      seekOnce(seg.start);
+      return;
+    }
+    if (seg.kind === 'Outro') {
+      finishMovie();
+      return;
+    }
+    skipSegment(seg, 'OK');
+  }, [hideSkip, seekOnce, finishMovie, skipSegment]);
+
+  /**
+   * Vai para o proximo episodio, NESTA ordem: Stopped do atual com a posicao
+   * real; assistido, se ja passou do inicio dos creditos (sem isso o "Proximo" e
+   * o "Continuar assistindo" do servidor ficam errados); e so entao uma tela
+   * nova, que pede o PlaybackInfo do proximo - antes disto ele nunca e pedido
+   * (num .strm, o PlaybackInfo dispara o download).
+   */
+  const advance = useCallback(
+    async (origem: 'autoplay' | 'botao' | 'continuar') => {
+      const next = nextRef.current;
+      if (!next?.Id || advancingRef.current || leavingRef.current) return;
+      advancingRef.current = true;
+      leavingRef.current = true;
+      closeCard(null);
+      hideSkip(null);
+      if (seekTimerRef.current) clearTimeout(seekTimerRef.current);
+      scrubTargetRef.current = null;
+
+      const pos = positionRef.current;
+      const trigger = nextTriggerAt(segmentsRef.current, runtimeSeconds());
+      const run = origem === 'autoplay' ? nextAutoRun(autoRun, interactedRef.current) : 0;
+      say(`proximo: avancando (${origem}) -> ${next.Id.slice(0, 8)} em ${pos.toFixed(1)}s, autoRun=${run}`);
+      handlerRef.current?.pause();
+
+      await stopReport(false);
+      say('proximo: Stopped do atual enviado');
+      if (trigger != null && pos >= trigger) {
+        try {
+          await markPlayed(params.id, userId);
+          say('proximo: marcado como assistido');
+        } catch (err: any) {
+          say(`proximo: falha ao marcar como assistido (HTTP ${err?.response?.status ?? '-'})`);
+        }
+      }
+      refreshLists();
+
+      // O decoder precisa soltar antes do proximo pipeline (ver BACK_DELAY_MS).
+      handlerRef.current?.destroy();
+      handlerRef.current = null;
+      setTimeout(() => {
+        sayMem('Player troca de episodio');
+        navigation.replace('Player', { id: next.Id!, resume: true, autoRun: run });
+      }, BACK_DELAY_MS);
+    },
+    [closeCard, hideSkip, runtimeSeconds, autoRun, stopReport, params.id, userId, refreshLists, navigation],
+  );
+  const advanceRef = useRef(advance);
+  advanceRef.current = advance;
+
+  /** "Parar" do "Ainda esta assistindo?". */
+  const stopWatching = useCallback(() => {
+    closeCard('Parar');
+    leave();
+  }, [closeCard, leave]);
+
+  /**
+   * Chamada a cada timeupdate, com o tempo de FILME. So le refs (o onTime foi
+   * criado junto com o handler e nao ve estado novo) e so mexe em estado quando
+   * algo muda na tela.
+   */
+  const evaluateRef = useRef<(position: number) => void>(() => {});
+  evaluateRef.current = position => {
+    if (leavingRef.current || advancingRef.current) return;
+    // Seek a caminho: a posicao que chega ainda e a de antes dele.
+    if (scrubTargetRef.current != null || landingRef.current != null) return;
+    const segments = segmentsRef.current;
+    const data = itemRef.current;
+
+    // Voltou para antes do inicio de um trecho: ele vale de novo.
+    for (const id of Array.from(dismissedRef.current)) {
+      const s = segments.find(x => x.id === id);
+      if (s && position < s.start) dismissedRef.current.delete(id);
+    }
+
+    // Cartao do proximo episodio: so episodio, e so se houver proximo.
+    const next = nextRef.current;
+    if (data?.Type === 'Episode' && next) {
+      const trigger = nextTriggerAt(segments, runtimeSeconds());
+      if (trigger != null && position < trigger) {
+        cardDoneRef.current = false;
+        closeCard(null);
+      } else if (trigger != null && !cardDoneRef.current && !menuOpenRef.current && !syncModeRef.current) {
+        cardDoneRef.current = true;
+        const kind = shouldAskStillWatching(autoRun, interactedRef.current) ? 'still' : 'next';
+        hideSkip(null);
+        setControlsVisible(false);
+        countdownRef.current = NEXT_COUNTDOWN_SECONDS;
+        setCountdown(NEXT_COUNTDOWN_SECONDS);
+        cardRef.current = { kind };
+        setCardState({ kind });
+        const origem = segments.some(s => s.kind === 'Outro') ? 'Outro' : '30 s do fim';
+        say(
+          kind === 'still'
+            ? `proximo: ainda esta assistindo? (${autoRun} seguidos)`
+            : `proximo: cartao em ${position.toFixed(1)}s (${origem}, gatilho ${trigger.toFixed(1)}s) ` +
+                `autoplay=${autoplayRef.current}`,
+        );
+      }
+    }
+    if (cardRef.current) return;
+
+    // Botao de pular. Filme tambem pula os creditos; episodio tem o cartao.
+    const seg = skippableAt(segments, position, data?.Type === 'Movie' ? MOVIE_SKIPPABLE : SKIPPABLE);
+    const shown = skipRef.current;
+    if (shown?.mode === 'ask' && shown.segment.id !== seg?.id) hideSkip('saiu do trecho');
+    if (!seg || dismissedRef.current.has(seg.id) || menuOpenRef.current || syncModeRef.current) return;
+    dismissedRef.current.add(seg.id);
+    const key = skipKeyOf(seg.kind);
+    const mode = key ? usePlaybackPrefs.getState()[key] : 'ask';
+    if (mode === 'none') {
+      say(`segmento: ${seg.kind} sem botao (configuracao)`);
+      return;
+    }
+    if (mode === 'auto') {
+      if (!keepRef.current.has(seg.id)) skipSegment(seg, 'auto');
+      return;
+    }
+    say(
+      `segmento: botao ${seg.kind} em ${position.toFixed(1)}s ` +
+        `(${seg.start.toFixed(1)}-${seg.end.toFixed(1)})`,
+    );
+    showSkip({ segment: seg, mode: 'ask' });
+  };
+
+  /** Fim do video. Com o cartao contando e autoplay, o proximo nao espera o resto da contagem. */
+  const onEndedRef = useRef<() => void>(() => {});
+  onEndedRef.current = () => {
+    if (cardRef.current?.kind === 'next' && autoplayRef.current && nextRef.current) {
+      void advance('autoplay');
+      return;
+    }
+    leave();
+  };
+
+  // Contagem do autoplay: anda so com o cartao na tela e o video rodando.
+  useEffect(() => {
+    if (card?.kind !== 'next' || !autoplay || paused) return;
+    const timer = setInterval(() => {
+      countdownRef.current -= 1;
+      setCountdown(Math.max(0, countdownRef.current));
+      if (countdownRef.current <= 0) {
+        clearInterval(timer);
+        void advanceRef.current('autoplay');
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [card, autoplay, paused]);
+
   // --- montagem ---------------------------------------------------------------
   const cancelledRef = useRef(false);
 
@@ -426,6 +743,9 @@ export const Player = () => {
         let startTicks = 0;
         if (resumeAtSeconds != null) {
           startTicks = msToTicks(resumeAtSeconds * 1000);
+        } else if (__DEV__ && params.startAt != null) {
+          // So no simulador: comecar perto do trecho que se quer conferir.
+          startTicks = msToTicks(params.startAt * 1000);
         } else if (params.resume) {
           // Posicao de AGORA no servidor, nao a do cache: o item em cache pode ser
           // de antes do ultimo play, e ai o "Continuar" comecava do ponto velho.
@@ -473,7 +793,7 @@ export const Player = () => {
         const handler = new VideoHandler(plan, {
           onReady: () => !cancelledRef.current && setReady(true),
           onBuffering: value => !cancelledRef.current && setBuffering(value),
-          onEnded: () => leave(),
+          onEnded: () => onEndedRef.current(),
           onError: message => {
             stopReport();
             if (!cancelledRef.current) setError(message);
@@ -516,6 +836,8 @@ export const Player = () => {
             if (!cancelledRef.current && controlsVisibleRef.current && !scrubbing) {
               setPosition(absoluto);
             }
+            // Botao de pular e cartao do proximo: alguns segmentos em memoria, sem rede.
+            if (!cancelledRef.current) evaluateRef.current(absoluto);
           },
         });
         handlerRef.current = handler;
@@ -677,18 +999,55 @@ export const Player = () => {
 
   useEffect(() => {
     cancelledRef.current = false;
+    say(`tela Player: id=${params.id} autoRun=${params.autoRun ?? 0}`);
+    // Trechos: uma vez por play, junto com o PlaybackInfo e sem segurar o comeco.
+    void fetchSegments(params.id).then(list => {
+      if (!cancelledRef.current) segmentsRef.current = list;
+    });
     void startPlayback(false);
 
     return () => {
       cancelledRef.current = true;
       if (hideTimer.current) clearTimeout(hideTimer.current);
       if (seekTimerRef.current) clearTimeout(seekTimerRef.current);
+      if (skipTimerRef.current) clearTimeout(skipTimerRef.current);
       handlerRef.current?.destroy();
       handlerRef.current = null;
     };
     // Roda uma vez por item.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params.id]);
+
+  // Proximo episodio e a preferencia de autoplay: uma vez por play, so metadados.
+  const seriesId = item.data?.Type === 'Episode' ? item.data.SeriesId ?? null : null;
+  useEffect(() => {
+    if (!seriesId) return;
+    let alive = true;
+    fetchNextEpisode({ seriesId, itemId: params.id, userId })
+      .then(next => {
+        if (!alive) return;
+        nextRef.current = next;
+        setNextEpisode(next);
+        say(
+          next
+            ? `proximo: ${episodeTag(next.ParentIndexNumber, next.IndexNumber) ?? '?'} ` +
+                `${next.Id?.slice(0, 8)} (so metadados)`
+            : 'proximo: nenhum (ultimo episodio)',
+        );
+      })
+      .catch((err: any) => say(`proximo: falha ao buscar (HTTP ${err?.response?.status ?? '-'})`));
+    fetchAutoplay()
+      .then(value => {
+        if (!alive) return;
+        autoplayRef.current = value;
+        setAutoplay(value);
+        say(`proximo: autoplay=${value}`);
+      })
+      .catch(() => say('proximo: autoplay desconhecido, so o botao'));
+    return () => {
+      alive = false;
+    };
+  }, [seriesId, params.id, userId]);
 
   // Reporte de progresso. O playSessionId vai junto - e por ele que o servidor
   // encerra o transcode.
@@ -733,6 +1092,10 @@ export const Player = () => {
   useTVEventHandler((evt: HWEvent) => {
     if (!evt || evt.eventKeyAction !== EVENT_KEY_DOWN) return;
     const handler = handlerRef.current;
+    // Qualquer tecla prova que ha alguem vendo: zera a conta do "Ainda esta assistindo?".
+    interactedRef.current = true;
+    // Trocando de episodio ou saindo pelos creditos: nada mais a fazer.
+    if (advancingRef.current) return;
 
     // Com o menu aberto, so o Voltar interessa aqui: a navegacao e a selecao
     // ficam por conta dos botoes focaveis, que usam o mesmo caminho nativo do
@@ -767,6 +1130,37 @@ export const Player = () => {
           return;
         default:
           closeSync();
+          return;
+      }
+    }
+
+    // Cartao do proximo episodio: OK e setas sao dos botoes dele (foco nativo, como
+    // no menu). Voltar fecha o cartao e os creditos seguem.
+    if (cardRef.current) {
+      switch (evt.eventType) {
+        case 'back':
+          closeCard('Voltar');
+          return;
+        case 'play':
+        case 'pause':
+        case 'playPause':
+          togglePause();
+          return;
+        default:
+          return;
+      }
+    }
+
+    // Botao de pular na tela: o OK e dele (o Pressable atende), e Voltar so o
+    // esconde. O resto (setas, legendas) segue normal.
+    if (skipRef.current) {
+      switch (evt.eventType) {
+        case 'kpenter':
+        case 'enter':
+        case 'select':
+          return;
+        case 'back':
+          hideSkip('Voltar');
           return;
       }
     }
@@ -969,6 +1363,27 @@ export const Player = () => {
           <Text style={styles.syncValue}>Legenda {formatDelay(subDelay)}</Text>
           <Text style={styles.syncHint}>←  adiantar  ·  atrasar  →  ·  OK confirma</Text>
         </View>
+      ) : null}
+
+      {skip && !card && !subtitleMenu ? (
+        <SkipOverlay
+          note={skip.mode === 'skipped' ? SKIPPED_LABEL[skip.segment.kind] : undefined}
+          label={
+            skip.mode === 'skipped' ? UNDO_LABEL[skip.segment.kind] : SKIP_LABEL[skip.segment.kind]
+          }
+          icon={skip.mode === 'skipped' ? 'replay' : 'forward'}
+          onPress={pressSkip}
+        />
+      ) : null}
+
+      {card && nextEpisode ? (
+        <NextUpCard
+          episode={nextEpisode}
+          kind={card.kind}
+          countdown={card.kind === 'next' && autoplay ? countdown : null}
+          onWatch={() => void advance(card.kind === 'still' ? 'continuar' : 'botao')}
+          onDismiss={card.kind === 'still' ? stopWatching : () => closeCard('Ver creditos')}
+        />
       ) : null}
     </View>
   );
