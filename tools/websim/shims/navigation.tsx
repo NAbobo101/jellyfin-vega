@@ -65,7 +65,16 @@ const Screen = (_props: { name: string; component?: any; children?: any }) => nu
 const Navigator = ({ children }: { children: ReactNode; screenOptions?: any }) => {
   const screens = React.Children.toArray(children) as ReactElement<any>[];
   const first = screens[0]?.props.name;
-  const [stack, setStack] = useState<Route[]>([{ key: `r${seq++}`, name: first }]);
+  // Atalho de desenvolvimento do simulador: `#details=<id>` abre os Detalhes do
+  // item por cima da Home (o app nao tem busca; rolar a grade ate um item e lento).
+  const [stack, setStack] = useState<Route[]>(() => {
+    const base: Route[] = [{ key: `r${seq++}`, name: first }];
+    const m = /details=([0-9a-f]{32})/.exec(window.location.hash);
+    if (m) base.push({ key: `r${seq++}`, name: 'Details', params: { id: m[1] } });
+    // `#settings`: abre Configuracoes direto.
+    if (/(^|[#&])settings\b/.test(window.location.hash)) base.push({ key: `r${seq++}`, name: 'Settings' });
+    return base;
+  });
   const stackRef = useRef(stack);
   stackRef.current = stack;
 

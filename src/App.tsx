@@ -13,6 +13,7 @@ import { getUserApi } from '@jellyfin/sdk/lib/utils/api/user-api';
 
 import { buildApi, clearApi, getApi, setUnauthorizedHandler } from './api/client';
 import { installGlobalErrorReporter, say } from './debug/log';
+import { runBackInterceptor } from './hooks/backInterceptor';
 import type { RootStackParamList } from './navigation';
 import { Details } from './screens/Details';
 import { Home } from './screens/Home';
@@ -20,8 +21,10 @@ import { Library } from './screens/Library';
 import { Login } from './screens/Login';
 import { Player } from './screens/Player';
 import { ServerSetup } from './screens/ServerSetup';
+import { Settings } from './screens/Settings';
 import { images } from './assets';
 import { useSession } from './store/session';
+import { useSubtitleAppearance } from './store/subtitleAppearance';
 import { colors } from './theme';
 
 installGlobalErrorReporter();
@@ -51,6 +54,7 @@ export const App = () => {
   useEffect(() => {
     say('=== app iniciou ===');
     void hydrate();
+    void useSubtitleAppearance.getState().hydrate();
   }, [hydrate]);
 
   const goLogin = useCallback(() => {
@@ -102,6 +106,9 @@ export const App = () => {
     const subscription = keplerBack.addEventListener('hardwareBackPress', () => {
       if (!navigationRef.isReady()) return false;
 
+      // Uma tela com modo proprio (previa em tela cheia) fecha o modo primeiro.
+      if (runBackInterceptor()) return true;
+
       // O Player trata o Voltar por conta propria: ele precisa destruir o
       // decoder e reportar a parada ANTES de desempilhar, e so entao chamar
       // goBack com o atraso de 700 ms. Se este handler tambem desempilhasse,
@@ -152,6 +159,7 @@ export const App = () => {
               <Stack.Screen name="Library" component={Library} />
               <Stack.Screen name="Details" component={Details} />
               <Stack.Screen name="Player" component={Player} />
+              <Stack.Screen name="Settings" component={Settings} />
             </Stack.Navigator>
           </NavigationContainer>
         </NavigationIndependentTree>
