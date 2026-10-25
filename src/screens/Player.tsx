@@ -47,6 +47,15 @@ const CONTROLS_TIMEOUT_MS = 5000;
 const CONTROLS_THROTTLE_MS = 3000;
 const PROGRESS_REPORT_MS = 10_000;
 const SEEK_STEP_SECONDS = 10;
+/**
+ * Scrubbing: as teclas so movem a barra e o tempo na tela; o player recebe UM
+ * seek, para o alvo final, este tempo depois da ultima tecla. Cada seek fora do
+ * trecho ja transcodificado mata o ffmpeg do servidor e abre outro - medido:
+ * segurar "voltar" virava um seek por passo, 297 ffmpeg em 4 h, pico de 42/min.
+ */
+const SEEK_COMMIT_MS = 700;
+/** O seek "chegou" quando o tempo do player fica a menos disto do alvo. */
+const SEEK_LANDED_SECONDS = 3;
 /** Passo da sincronia da legenda (direcional esquerda/direita). */
 const SYNC_STEP_SECONDS = 0.25;
 /** A barra de sincronia some sozinha depois deste tempo sem tecla. */
@@ -311,14 +320,42 @@ export const Player = () => {
     reportNow();
   }, [pokeControls, reportNow]);
 
-  /** Seek: relata depois que a posicao nova chegou pelo timeupdate. */
-  const seekAndReport = useCallback(
-    (seconds: number) => {
+  // --- seek com debounce ----------------------------------------------------------
+  /** Alvo do scrubbing ainda NAO enviado ao player (tempo de filme). */
+  const scrubTargetRef = useRef<number | null>(null);
+  const seekTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Alvo ja enviado, esperando o player chegar: e ai que sai o Progress do seek. */
+  const landingRef = useRef<number | null>(null);
+
+  const commitSeek = useCallback(() => {
+    seekTimerRef.current = null;
+    const target = scrubTargetRef.current;
+    scrubTargetRef.current = null;
+    const handler = handlerRef.current;
+    if (target == null || !handler) return;
+    landingRef.current = target;
+    say(`player: seek para ${target.toFixed(1)}s`);
+    handler.seekTo(target - streamOffsetRef.current);
+  }, []);
+
+  /**
+   * Uma tecla de avancar/voltar: move so a barra e o tempo na tela. Teclas que
+   * chegam com um seek pendente trocam o alvo e reiniciam a espera - nenhum
+   * pedido novo ao player (nem ao servidor) ate SEEK_COMMIT_MS sem tecla.
+   */
+  const scrub = useCallback(
+    (delta: number) => {
       pokeControls();
-      handlerRef.current?.seekBy(seconds);
-      setTimeout(reportNow, 800);
+      const runtimeSeconds = ticksToMs(planRef.current?.runTimeTicks ?? 0) / 1000;
+      const end = runtimeSeconds || handlerRef.current?.duration || 0;
+      const base = scrubTargetRef.current ?? landingRef.current ?? positionRef.current;
+      const target = Math.max(0, end > 0 ? Math.min(base + delta, end - 1) : base + delta);
+      scrubTargetRef.current = target;
+      setPosition(target);
+      if (seekTimerRef.current) clearTimeout(seekTimerRef.current);
+      seekTimerRef.current = setTimeout(commitSeek, SEEK_COMMIT_MS);
     },
-    [pokeControls, reportNow],
+    [pokeControls, commitSeek],
   );
 
   /**
@@ -337,6 +374,10 @@ export const Player = () => {
   const leave = useCallback(() => {
     if (leavingRef.current) return true;
     leavingRef.current = true;
+
+    // Um scrubbing ainda pendente morre aqui: sair nao pode virar um seek.
+    if (seekTimerRef.current) clearTimeout(seekTimerRef.current);
+    scrubTargetRef.current = null;
 
     const handler = handlerRef.current;
     stopReport();
@@ -435,9 +476,22 @@ export const Player = () => {
             const absoluto = seconds + streamOffsetRef.current;
             positionRef.current = absoluto;
             publishTime(absoluto);
+            // O seek chegou: Progress com a posicao NOVA, logo depois do seek.
+            const landing = landingRef.current;
+            const landed = landing != null && Math.abs(absoluto - landing) < SEEK_LANDED_SECONDS;
+            if (landed) {
+              landingRef.current = null;
+              lastReportRef.current = 0;
+              reportNow();
+            }
             // A barra de progresso so existe com os controles na tela. Fora
-            // disso, atualizar o estado aqui re-renderizava a arvore 4x/s.
-            if (!cancelledRef.current && controlsVisibleRef.current) setPosition(absoluto);
+            // disso, atualizar o estado aqui re-renderizava a arvore 4x/s. Com
+            // scrubbing ou seek a caminho, a barra mostra o ALVO, nao o tempo
+            // que ainda esta tocando.
+            const scrubbing = scrubTargetRef.current != null || landingRef.current != null;
+            if (!cancelledRef.current && controlsVisibleRef.current && !scrubbing) {
+              setPosition(absoluto);
+            }
           },
         });
         handlerRef.current = handler;
@@ -448,7 +502,7 @@ export const Player = () => {
         say(`player: falha ao preparar: ${err?.message ?? err}`);
       }
     },
-    [params.id, params.resume, userId, leave, stopReport, setTracks],
+    [params.id, params.resume, userId, leave, stopReport, setTracks, reportNow],
   );
 
   /**
@@ -580,6 +634,7 @@ export const Player = () => {
     return () => {
       cancelledRef.current = true;
       if (hideTimer.current) clearTimeout(hideTimer.current);
+      if (seekTimerRef.current) clearTimeout(seekTimerRef.current);
       handlerRef.current?.destroy();
       handlerRef.current = null;
     };
@@ -700,14 +755,14 @@ export const Player = () => {
       case 'mediaRewind':
       case 'skip_backward':
       case 'left':
-        seekAndReport(-SEEK_STEP_SECONDS);
+        scrub(-SEEK_STEP_SECONDS);
         return;
       case 'forward':
       case 'fastForward':
       case 'mediaFastForward':
       case 'skip_forward':
       case 'right':
-        seekAndReport(SEEK_STEP_SECONDS);
+        scrub(SEEK_STEP_SECONDS);
         return;
       default:
         // Descobrir nomes de tecla que ainda nao conhecemos (o controle fisico
