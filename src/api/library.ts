@@ -1,3 +1,4 @@
+import { getGenresApi } from '@jellyfin/sdk/lib/utils/api/genres-api';
 import { getItemsApi } from '@jellyfin/sdk/lib/utils/api/items-api';
 import { getTvShowsApi } from '@jellyfin/sdk/lib/utils/api/tv-shows-api';
 import { getUserLibraryApi } from '@jellyfin/sdk/lib/utils/api/user-library-api';
@@ -6,12 +7,14 @@ import {
   BaseItemKind,
   ImageType,
   ItemFields,
+  ItemFilter,
   ItemSortBy,
   SortOrder,
 } from '@jellyfin/sdk/lib/generated-client/models';
 import type { BaseItemDto } from '@jellyfin/sdk/lib/generated-client/models';
 
 import { getApi } from './client';
+import { say } from '../debug/log';
 
 // Campos e limites enxutos de proposito: cada campo extra e JSON que o Stick HD
 // precisa baixar e parsear. `imageTypeLimit: 1` impede o servidor de enumerar
@@ -47,12 +50,55 @@ export const itemTypesFor = (collectionType?: string | null): BaseItemKind[] | u
   }
 };
 
+/** Ordenacoes oferecidas na biblioteca. A primeira e o padrao. */
+export const LIBRARY_SORTS = [
+  { key: 'name', label: 'A–Z', short: 'A–Z', sortBy: [ItemSortBy.SortName], order: SortOrder.Ascending },
+  { key: 'added', label: 'Adicionados recentemente', short: 'Recentes', sortBy: [ItemSortBy.DateCreated], order: SortOrder.Descending },
+  { key: 'release', label: 'Lançamento (mais novos)', short: 'Lançamento', sortBy: [ItemSortBy.PremiereDate, ItemSortBy.ProductionYear], order: SortOrder.Descending },
+  { key: 'rating', label: 'Avaliação (maiores notas)', short: 'Avaliação', sortBy: [ItemSortBy.CommunityRating], order: SortOrder.Descending },
+] as const;
+export type LibrarySortKey = (typeof LIBRARY_SORTS)[number]['key'];
+
+/** Filtros de estado. `null` = todos. */
+export const LIBRARY_FILTERS = [
+  { key: 'all', label: 'Todos', filter: null },
+  { key: 'unplayed', label: 'Não assistidos', filter: ItemFilter.IsUnplayed },
+  { key: 'resumable', label: 'Em andamento', filter: ItemFilter.IsResumable },
+  { key: 'played', label: 'Assistidos', filter: ItemFilter.IsPlayed },
+  { key: 'favorite', label: 'Favoritos', filter: ItemFilter.IsFavorite },
+] as const;
+export type LibraryFilterKey = (typeof LIBRARY_FILTERS)[number]['key'];
+
+export type LibraryQuery = {
+  sort: LibrarySortKey;
+  filter: LibraryFilterKey;
+  /** Id do genero; null = todos. */
+  genreId: string | null;
+  /** So para mostrar na tela: o pedido vai pelo id. */
+  genreName: string | null;
+  /** Busca dentro da biblioteca; '' = sem busca. */
+  term: string;
+};
+
+export const DEFAULT_LIBRARY_QUERY: LibraryQuery = {
+  sort: 'name',
+  filter: 'all',
+  genreId: null,
+  genreName: null,
+  term: '',
+};
+
 export const fetchLibraryItems = async (params: {
   userId: string;
   parentId: string;
   collectionType?: string | null;
   startIndex: number;
+  query?: LibraryQuery;
 }): Promise<{ items: BaseItemDto[]; total: number }> => {
+  const q = params.query ?? DEFAULT_LIBRARY_QUERY;
+  const sort = LIBRARY_SORTS.find(s => s.key === q.sort) ?? LIBRARY_SORTS[0];
+  const filter = LIBRARY_FILTERS.find(f => f.key === q.filter)?.filter ?? null;
+  const t0 = Date.now();
   const { data } = await getItemsApi(getApi()).getItems({
     userId: params.userId,
     parentId: params.parentId,
@@ -60,13 +106,68 @@ export const fetchLibraryItems = async (params: {
     recursive: true,
     startIndex: params.startIndex,
     limit: PAGE_SIZE,
-    sortBy: [ItemSortBy.SortName],
-    sortOrder: [SortOrder.Ascending],
+    sortBy: [...sort.sortBy, ItemSortBy.SortName],
+    sortOrder: [sort.order],
+    filters: filter ? [filter] : undefined,
+    genreIds: q.genreId ? [q.genreId] : undefined,
+    searchTerm: q.term.trim() || undefined,
     fields: LIST_FIELDS,
     imageTypeLimit: 1,
     enableImageTypes: LIST_IMAGES,
   });
+  say(`Library pagina ${params.startIndex / PAGE_SIZE} em ${Date.now() - t0} ms`);
   return { items: data.Items ?? [], total: data.TotalRecordCount ?? 0 };
+};
+
+/** Generos de uma biblioteca, para o filtro. Nome e id - o filtro vai por id. */
+export const fetchGenres = async (params: {
+  userId: string;
+  parentId: string;
+  collectionType?: string | null;
+}): Promise<{ id: string; name: string }[]> => {
+  const { data } = await getGenresApi(getApi()).getGenres({
+    userId: params.userId,
+    parentId: params.parentId,
+    includeItemTypes: itemTypesFor(params.collectionType),
+    sortBy: [ItemSortBy.SortName],
+    sortOrder: [SortOrder.Ascending],
+    enableImages: false,
+    enableTotalRecordCount: false,
+  });
+  return (data.Items ?? [])
+    .filter(g => g.Id && g.Name)
+    .map(g => ({ id: g.Id!, name: g.Name! }));
+};
+
+/** Tipos que a busca global procura, na ordem em que as linhas aparecem. */
+export const SEARCH_TYPES = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Episode];
+
+/**
+ * Busca por nome no servidor inteiro (ou numa biblioteca, com `parentId`).
+ * Um pedido so, com os mesmos campos enxutos da grade; o agrupamento por tipo e
+ * feito por quem chama.
+ */
+export const searchItems = async (params: {
+  userId: string;
+  term: string;
+  parentId?: string;
+  types?: BaseItemKind[];
+}): Promise<BaseItemDto[]> => {
+  const t0 = Date.now();
+  const { data } = await getItemsApi(getApi()).getItems({
+    userId: params.userId,
+    searchTerm: params.term.trim(),
+    parentId: params.parentId,
+    includeItemTypes: params.types ?? SEARCH_TYPES,
+    recursive: true,
+    limit: 60,
+    fields: LIST_FIELDS,
+    imageTypeLimit: 1,
+    enableImageTypes: LIST_IMAGES,
+  });
+  const items = data.Items ?? [];
+  say(`Busca '${params.term.trim()}': ${items.length} resultados em ${Date.now() - t0} ms`);
+  return items;
 };
 
 /** "Continuar assistindo". */

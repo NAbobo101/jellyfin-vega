@@ -22,6 +22,7 @@ import { Library } from './screens/Library';
 import { Login } from './screens/Login';
 import { Player } from './screens/Player';
 import { ServerSetup } from './screens/ServerSetup';
+import { Search } from './screens/Search';
 import { Settings } from './screens/Settings';
 import { images } from './assets';
 import { useSession } from './store/session';
@@ -165,6 +166,7 @@ export const App = () => {
               <Stack.Screen name="Details" component={Details} />
               <Stack.Screen name="Player" component={Player} />
               <Stack.Screen name="Settings" component={Settings} />
+              <Stack.Screen name="Search" component={Search} />
             </Stack.Navigator>
           </NavigationContainer>
         </NavigationIndependentTree>

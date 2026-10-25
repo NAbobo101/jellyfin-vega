@@ -7,6 +7,7 @@ export type RootStackParamList = {
   Details: { id: string };
   Player: { id: string; resume: boolean };
   Settings: undefined;
+  Search: undefined;
 };
 
 export type Nav = StackNavigationProp<RootStackParamList>;

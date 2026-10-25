@@ -22,7 +22,7 @@ import {
 import {Backdrop} from '../components/Backdrop';
 import {Focusable} from '../components/Focusable';
 import {Row} from '../components/Row';
-import {say} from '../debug/log';
+import {say, sayMem} from '../debug/log';
 import {createFocusBus, useSettledItem, type FocusBus} from '../hooks/focusBus';
 import {FocusScope, useFocusMemory} from '../hooks/useFocusMemory';
 import type {Nav, ScreenRoute} from '../navigation';
@@ -56,6 +56,7 @@ export const Details = () => {
 
   useEffect(() => {
     say(`tela Details: id=${params.id}`);
+    sayMem('Details');
   }, [params.id]);
 
   useEffect(() => {
