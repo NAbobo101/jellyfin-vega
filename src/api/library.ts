@@ -52,10 +52,10 @@ export const itemTypesFor = (collectionType?: string | null): BaseItemKind[] | u
 
 /** Ordenacoes oferecidas na biblioteca. A primeira e o padrao. */
 export const LIBRARY_SORTS = [
-  { key: 'name', label: 'A–Z', sortBy: [ItemSortBy.SortName], order: SortOrder.Ascending },
-  { key: 'added', label: 'Adicionados recentemente', sortBy: [ItemSortBy.DateCreated], order: SortOrder.Descending },
-  { key: 'release', label: 'Lançamento', sortBy: [ItemSortBy.PremiereDate, ItemSortBy.ProductionYear], order: SortOrder.Descending },
-  { key: 'rating', label: 'Avaliação', sortBy: [ItemSortBy.CommunityRating], order: SortOrder.Descending },
+  { key: 'name', label: 'A–Z', short: 'A–Z', sortBy: [ItemSortBy.SortName], order: SortOrder.Ascending },
+  { key: 'added', label: 'Adicionados recentemente', short: 'Recentes', sortBy: [ItemSortBy.DateCreated], order: SortOrder.Descending },
+  { key: 'release', label: 'Lançamento (mais novos)', short: 'Lançamento', sortBy: [ItemSortBy.PremiereDate, ItemSortBy.ProductionYear], order: SortOrder.Descending },
+  { key: 'rating', label: 'Avaliação (maiores notas)', short: 'Avaliação', sortBy: [ItemSortBy.CommunityRating], order: SortOrder.Descending },
 ] as const;
 export type LibrarySortKey = (typeof LIBRARY_SORTS)[number]['key'];
 
@@ -74,11 +74,19 @@ export type LibraryQuery = {
   filter: LibraryFilterKey;
   /** Id do genero; null = todos. */
   genreId: string | null;
+  /** So para mostrar na tela: o pedido vai pelo id. */
+  genreName: string | null;
   /** Busca dentro da biblioteca; '' = sem busca. */
   term: string;
 };
 
-export const DEFAULT_LIBRARY_QUERY: LibraryQuery = { sort: 'name', filter: 'all', genreId: null, term: '' };
+export const DEFAULT_LIBRARY_QUERY: LibraryQuery = {
+  sort: 'name',
+  filter: 'all',
+  genreId: null,
+  genreName: null,
+  term: '',
+};
 
 export const fetchLibraryItems = async (params: {
   userId: string;

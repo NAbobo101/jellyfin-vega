@@ -36,6 +36,11 @@ type Props = {
   /** Caixa interna (a que muda de cor e cresce): alinhamento, largura minima. */
   contentStyle?: StyleProp<ViewStyle>;
   testID?: string;
+  /**
+   * Recebe o Pressable, para quem precisa devolver o foco a este botao com
+   * FocusManager.focus - ex.: ao fechar um menu que ele abriu.
+   */
+  nativeRef?: React.MutableRefObject<View | null>;
 };
 
 /**
@@ -57,6 +62,7 @@ export const Focusable = ({
   style,
   contentStyle,
   testID,
+  nativeRef,
 }: Props) => {
   const pressRef = useRef<View>(null);
   const scope = useContext(FocusScope);
@@ -69,7 +75,10 @@ export const Focusable = ({
 
   return (
     <Pressable
-      ref={pressRef}
+      ref={node => {
+        pressRef.current = node;
+        if (nativeRef) nativeRef.current = node;
+      }}
       testID={testID}
       role="button"
       disabled={disabled}

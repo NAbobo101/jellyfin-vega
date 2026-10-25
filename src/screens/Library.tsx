@@ -1,18 +1,31 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Dimensions, StyleSheet, Text, View } from 'react-native';
 import { FlashList } from '@shopify/flash-list';
-import { TVFocusGuideView } from '@amazon-devices/react-native-kepler';
+import { FocusManager, TVFocusGuideView, TextInput } from '@amazon-devices/react-native-kepler';
 import { useNavigation, useRoute } from '@amazon-devices/react-navigation__native';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import type { BaseItemDto } from '@jellyfin/sdk/lib/generated-client/models';
 
-import { fetchLibraryItems } from '../api/library';
+import {
+  DEFAULT_LIBRARY_QUERY,
+  LIBRARY_FILTERS,
+  LIBRARY_SORTS,
+  fetchGenres,
+  fetchLibraryItems,
+  type LibraryFilterKey,
+  type LibraryQuery,
+  type LibrarySortKey,
+} from '../api/library';
+import { Focusable } from '../components/Focusable';
+import { OptionMenu } from '../components/OptionMenu';
 import { CARD, CARD_GAP, Poster, cardBlockHeight } from '../components/Poster';
 import type { Nav, ScreenRoute } from '../navigation';
 import { say } from '../debug/log';
+import { setBackInterceptor } from '../hooks/backInterceptor';
 import { FocusScope, useFocusMemory } from '../hooks/useFocusMemory';
+import { queryFor, useLibraryFilters } from '../store/libraryFilters';
 import { useSession } from '../store/session';
-import { colors, font, spacing } from '../theme';
+import { colors, font, radius, spacing } from '../theme';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
 const COLUMNS = Math.max(
@@ -21,6 +34,10 @@ const COLUMNS = Math.max(
 );
 /** Folga para o cartao focado crescer sem ser cortado pela borda da grade. */
 const FOCUS_ROOM = spacing.sm + 2;
+/** Busca dentro da biblioteca: espera depois da ultima letra, como a busca global. */
+const SEARCH_DEBOUNCE_MS = 600;
+/** Espera antes de devolver o foco a um botao (o nativo precisa desmontar o menu). */
+const REFOCUS_DELAY_MS = 120;
 
 const NOUNS: Record<string, [string, string]> = {
   movies: ['filme', 'filmes'],
@@ -33,6 +50,11 @@ const countLabel = (total: number, collectionType?: string | null) => {
   return `${total} ${total === 1 ? one : many}`;
 };
 
+type MenuKind = 'sort' | 'filter' | 'genre';
+
+const isDefaultQuery = (q: LibraryQuery) =>
+  q.sort === 'name' && q.filter === 'all' && !q.genreId && !q.term;
+
 export const Library = () => {
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<ScreenRoute<'Library'>>();
@@ -40,8 +62,20 @@ export const Library = () => {
 
   const focusScope = useFocusMemory('biblioteca');
 
+  // --- ordenacao, filtro, genero e busca (guardados por biblioteca) ------------
+  const byLibrary = useLibraryFilters(s => s.byLibrary);
+  const setStoredQuery = useLibraryFilters(s => s.setQuery);
+  const libQuery = queryFor(byLibrary, params.id);
+  const update = useCallback(
+    (patch: Partial<LibraryQuery>) => {
+      const atual = queryFor(useLibraryFilters.getState().byLibrary, params.id);
+      setStoredQuery(params.id, { ...atual, ...patch });
+    },
+    [params.id, setStoredQuery],
+  );
+
   const query = useInfiniteQuery({
-    queryKey: ['library', params.id],
+    queryKey: ['library', params.id, libQuery.sort, libQuery.filter, libQuery.genreId, libQuery.term],
     initialPageParam: 0,
     queryFn: ({ pageParam }) =>
       fetchLibraryItems({
@@ -49,6 +83,7 @@ export const Library = () => {
         parentId: params.id,
         collectionType: params.collectionType,
         startIndex: pageParam,
+        query: libQuery,
       }),
     getNextPageParam: (lastPage, pages) => {
       const loaded = pages.reduce((sum, p) => sum + p.items.length, 0);
@@ -64,6 +99,13 @@ export const Library = () => {
   }, [params]);
 
   useEffect(() => {
+    say(
+      `Library ${params.name}: ordem=${libQuery.sort} mostrar=${libQuery.filter} ` +
+        `genero=${libQuery.genreName ?? 'todos'} busca='${libQuery.term}'`,
+    );
+  }, [params.name, libQuery.sort, libQuery.filter, libQuery.genreName, libQuery.term]);
+
+  useEffect(() => {
     if (query.data) say(`Library ${params.name}: ${items.length} itens carregados`);
   }, [query.data, items.length, params.name]);
 
@@ -73,6 +115,88 @@ export const Library = () => {
     },
     [navigation],
   );
+
+  // --- foco devolvido ao botao que abriu o menu ou a busca ---------------------
+  const searchRef = useRef<View | null>(null);
+  const sortRef = useRef<View | null>(null);
+  const filterRef = useRef<View | null>(null);
+  const genreRef = useRef<View | null>(null);
+  const refocus = useCallback((ref: React.MutableRefObject<View | null>) => {
+    setTimeout(() => {
+      try {
+        if (ref.current) FocusManager.focus(ref.current as any);
+      } catch (err: any) {
+        say(`foco: biblioteca nao devolveu o foco: ${err?.message ?? err}`);
+      }
+    }, REFOCUS_DELAY_MS);
+  }, []);
+
+  // --- menus -------------------------------------------------------------------
+  const [menu, setMenu] = useState<MenuKind | null>(null);
+  const menuRef = useRef<MenuKind | null>(null);
+  // Generos so sao buscados na primeira vez que o menu abre: nem toda visita a
+  // biblioteca usa o filtro, e cada pedido custa no Stick.
+  const [genresWanted, setGenresWanted] = useState(false);
+  const genres = useQuery({
+    queryKey: ['genres', params.id],
+    queryFn: () => fetchGenres({ userId, parentId: params.id, collectionType: params.collectionType }),
+    enabled: genresWanted,
+    staleTime: 30 * 60_000,
+  });
+
+  const openMenu = useCallback((kind: MenuKind) => {
+    if (kind === 'genre') setGenresWanted(true);
+    menuRef.current = kind;
+    setMenu(kind);
+  }, []);
+
+  const closeMenu = useCallback(() => {
+    const kind = menuRef.current;
+    menuRef.current = null;
+    setMenu(null);
+    if (kind) refocus(kind === 'sort' ? sortRef : kind === 'filter' ? filterRef : genreRef);
+  }, [refocus]);
+
+  // Voltar com o menu aberto fecha so o menu.
+  useEffect(
+    () =>
+      setBackInterceptor(() => {
+        if (!menuRef.current) return false;
+        closeMenu();
+        return true;
+      }),
+    [closeMenu],
+  );
+
+  // --- busca dentro da biblioteca ------------------------------------------------
+  const [searching, setSearching] = useState(false);
+  const [text, setText] = useState(libQuery.term);
+  useEffect(() => {
+    if (!searching) return;
+    const timer = setTimeout(() => update({ term: text.trim() }), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [text, searching, update]);
+
+  const startSearch = useCallback(() => {
+    setText(libQuery.term);
+    setSearching(true);
+  }, [libQuery.term]);
+
+  const endSearch = useCallback(() => {
+    setSearching(false);
+    update({ term: text.trim() });
+    refocus(searchRef);
+  }, [text, update, refocus]);
+
+  const clearAll = useCallback(() => {
+    setText('');
+    setStoredQuery(params.id, DEFAULT_LIBRARY_QUERY);
+    refocus(searchRef);
+  }, [params.id, setStoredQuery, refocus]);
+
+  // O primeiro cartao recebe o foco so ao ENTRAR na tela. Trocar o filtro
+  // remonta a grade, e o foco preferido roubaria o foco do botao do filtro.
+  const gridEnteredRef = useRef(false);
 
   // O objeto `query` do useInfiniteQuery ganha identidade nova a cada render
   // (isFetching alterna), entao nao pode entrar nas deps do renderItem: isso
@@ -93,16 +217,27 @@ export const Library = () => {
       <View
         style={styles.cell}
         onFocus={() => {
+          gridEnteredRef.current = true;
           const { count, hasNext, fetching, fetchNext } = paging.current;
           if (index >= count - COLUMNS * 2 && hasNext && !fetching) {
             void fetchNext();
           }
         }}>
-        <Poster item={item} onPress={openItem} hasTVPreferredFocus={index === 0} />
+        <Poster
+          item={item}
+          onPress={openItem}
+          hasTVPreferredFocus={index === 0 && !gridEnteredRef.current}
+        />
       </View>
     ),
     [openItem],
   );
+
+  const sortShort = LIBRARY_SORTS.find(s => s.key === libQuery.sort)?.short ?? 'A–Z';
+  const filterLabel = LIBRARY_FILTERS.find(f => f.key === libQuery.filter)?.label ?? 'Todos';
+  // Ordenar nao tira nada da grade; filtro, genero e busca tiram.
+  const narrowed = libQuery.filter !== 'all' || !!libQuery.genreId || !!libQuery.term;
+  const changed = !isDefaultQuery(libQuery);
 
   return (
     <FocusScope.Provider value={focusScope}>
@@ -111,15 +246,90 @@ export const Library = () => {
         <Text style={styles.title} numberOfLines={1}>
           {params.name}
         </Text>
-        {total != null ? <Text style={styles.count}>{countLabel(total, params.collectionType)}</Text> : null}
+        {total != null ? (
+          <Text style={styles.count}>
+            {countLabel(total, params.collectionType)}
+            {narrowed ? ' com estes filtros' : ''}
+          </Text>
+        ) : null}
       </View>
+
+      {/* Controles: ↑ a partir da primeira linha da grade. Presos na horizontal
+          para o direcional nao sair da barra pelas pontas. */}
+      <TVFocusGuideView style={styles.controls} trapFocusLeft trapFocusRight>
+        {searching ? (
+          <TextInput
+            value={text}
+            onChangeText={setText}
+            placeholder={`Buscar em ${params.name}`}
+            placeholderTextColor={colors.textFaint}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="search"
+            showSoftInputOnFocus
+            keyboardUiMode="half-screen"
+            auxOptions={`title:Buscar em ${params.name}`}
+            hasTVPreferredFocus
+            onSubmitEditing={endSearch}
+            onBlur={endSearch}
+            style={styles.searchInput}
+            testID="library_search_input"
+          />
+        ) : (
+          <Focusable
+            nativeRef={searchRef}
+            icon="search"
+            label={libQuery.term ? `"${libQuery.term}"` : 'Buscar'}
+            selected={!!libQuery.term}
+            onPress={startSearch}
+            style={styles.pillOuter}
+            contentStyle={styles.pill}
+          />
+        )}
+        <Focusable
+          nativeRef={sortRef}
+          icon="sort"
+          label={`Ordem: ${sortShort}`}
+          onPress={() => openMenu('sort')}
+          style={styles.pillOuter}
+          contentStyle={styles.pill}
+        />
+        <Focusable
+          nativeRef={filterRef}
+          icon="filter"
+          label={`Mostrar: ${filterLabel}`}
+          onPress={() => openMenu('filter')}
+          style={styles.pillOuter}
+          contentStyle={styles.pill}
+        />
+        <Focusable
+          nativeRef={genreRef}
+          icon="tag"
+          label={`Gênero: ${libQuery.genreName ?? 'Todos'}`}
+          onPress={() => openMenu('genre')}
+          style={styles.pillOuter}
+          contentStyle={styles.pill}
+        />
+        {changed ? (
+          <Focusable
+            icon="close"
+            label="Limpar"
+            variant="ghost"
+            onPress={clearAll}
+            style={styles.pillOuter}
+            contentStyle={styles.pill}
+          />
+        ) : null}
+      </TVFocusGuideView>
 
       {query.isLoading ? <Text style={styles.dim}>Carregando…</Text> : null}
       {query.error ? (
         <Text style={styles.error}>{String((query.error as Error).message)}</Text>
       ) : null}
       {!query.isLoading && items.length === 0 ? (
-        <Text style={styles.dim}>Esta biblioteca está vazia.</Text>
+        <Text style={styles.dim}>
+          {narrowed ? 'Nada encontrado com estes filtros.' : 'Esta biblioteca está vazia.'}
+        </Text>
       ) : null}
 
       <TVFocusGuideView autoFocus style={styles.guide}>
@@ -137,6 +347,54 @@ export const Library = () => {
           onEndReachedThreshold={1}
         />
       </TVFocusGuideView>
+
+      {menu === 'sort' ? (
+        <OptionMenu
+          title="Ordenar"
+          icon="sort"
+          options={LIBRARY_SORTS.map(s => ({ key: s.key, label: s.label }))}
+          selected={libQuery.sort}
+          onSelect={key => {
+            update({ sort: key as LibrarySortKey });
+            closeMenu();
+          }}
+        />
+      ) : null}
+      {menu === 'filter' ? (
+        <OptionMenu
+          title="Mostrar"
+          icon="filter"
+          options={LIBRARY_FILTERS.map(f => ({ key: f.key, label: f.label }))}
+          selected={libQuery.filter}
+          onSelect={key => {
+            update({ filter: key as LibraryFilterKey });
+            closeMenu();
+          }}
+        />
+      ) : null}
+      {menu === 'genre' ? (
+        <OptionMenu
+          title="Gênero"
+          icon="tag"
+          options={[
+            { key: '', label: 'Todos' },
+            ...(genres.data ?? []).map(g => ({ key: g.id, label: g.name })),
+          ]}
+          selected={libQuery.genreId ?? ''}
+          loadingLabel={
+            genres.isLoading
+              ? 'Carregando gêneros…'
+              : genres.error
+                ? 'Não foi possível carregar os gêneros.'
+                : null
+          }
+          onSelect={key => {
+            const genre = genres.data?.find(g => g.id === key);
+            update({ genreId: key || null, genreName: genre?.name ?? null });
+            closeMenu();
+          }}
+        />
+      ) : null}
     </View>
     </FocusScope.Provider>
   );
@@ -152,6 +410,19 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'baseline', marginBottom: spacing.xs },
   title: { color: colors.text, fontSize: font.title + 4, fontWeight: 'bold', flexShrink: 1 },
   count: { color: colors.textDim, fontSize: font.body, marginLeft: spacing.md },
+  controls: { flexDirection: 'row', alignItems: 'center', marginBottom: spacing.sm, marginLeft: -2 },
+  pillOuter: { marginRight: spacing.sm },
+  pill: { paddingVertical: 6, paddingHorizontal: spacing.md },
+  searchInput: {
+    width: 260,
+    height: 34,
+    marginRight: spacing.sm,
+    borderRadius: radius.button,
+    backgroundColor: colors.surfaceAlt,
+    color: colors.text,
+    fontSize: font.body,
+    paddingHorizontal: spacing.md,
+  },
   // A grade sangra para a esquerda na mesma medida da folga, para a primeira
   // coluna continuar alinhada com o titulo.
   guide: { flex: 1, marginHorizontal: -FOCUS_ROOM },
