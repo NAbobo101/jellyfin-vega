@@ -36,6 +36,10 @@ const LIST_WIDTH = 340;
 const LIST_GAP = spacing.lg;
 const SAMPLE = 'Você ouviu esse barulho lá fora?\nFique aqui. Eu vou ver o que é.';
 
+/** Endereco privado (LAN) ou o proprio aparelho: o resto e acesso remoto. */
+const isLocalAddress = (url: string) =>
+  /^https?:\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|[^/:]+\.local(?=[:/]|$))/i.test(url);
+
 /**
  * Configuracoes > Legendas: tamanho, cor, fundo, sombra, negrito e posicao, com
  * previa que muda na hora.
@@ -51,6 +55,8 @@ const SAMPLE = 'Você ouviu esse barulho lá fora?\nFique aqui. Eu vou ver o que
 export const Settings = () => {
   const { width, height } = useWindowDimensions();
   const userId = useSession(s => s.userId)!;
+  // O endereco e o que foi gravado em ServerSetup - o app nunca troca sozinho.
+  const serverUrl = useSession(s => s.serverUrl) ?? '';
   const look = useSubtitleAppearance();
 
   // Cena da previa: o backdrop de algo que o usuario esta vendo. A Home acabou de
@@ -190,6 +196,17 @@ export const Settings = () => {
           </View>
           <Text style={styles.caption}>Prévia em escala da tela · vale para todos os vídeos</Text>
           <Text style={styles.hint}>←  →  muda a opção  ·  OK avança</Text>
+
+          <View style={styles.server}>
+            <Text style={styles.serverTitle}>Servidor</Text>
+            <Text style={styles.serverUrl} numberOfLines={1}>
+              {serverUrl}
+            </Text>
+            <Text style={styles.hint}>
+              {isLocalAddress(serverUrl) ? 'Rede local' : 'Acesso remoto'} · para trocar: Sair →
+              Trocar de servidor
+            </Text>
+          </View>
         </View>
       </View>
     </View>
@@ -346,6 +363,9 @@ const styles = StyleSheet.create({
   sceneFallback: { backgroundColor: colors.surfaceAlt },
   caption: { color: colors.textDim, fontSize: font.small, marginTop: spacing.sm },
   hint: { color: colors.textFaint, fontSize: font.small, marginTop: 2 },
+  server: { marginTop: spacing.lg },
+  serverTitle: { color: colors.textDim, fontSize: font.small, fontWeight: '600' },
+  serverUrl: { color: colors.text, fontSize: font.body, marginTop: 2 },
   fullscreen: { backgroundColor: '#000000' },
   fullHint: {
     position: 'absolute',

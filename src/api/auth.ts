@@ -2,7 +2,7 @@ import { getUserApi } from '@jellyfin/sdk/lib/utils/api/user-api';
 import type { Api } from '@jellyfin/sdk';
 import type { AuthenticationResult } from '@jellyfin/sdk/lib/generated-client/models';
 
-import { CLIENT_NAME, CLIENT_VERSION } from './client';
+import { CLIENT_NAME, CLIENT_VERSION, DEVICE_NAME } from './client';
 import { say } from '../debug/log';
 
 const PROBE_TIMEOUT_MS = 10_000;
@@ -92,7 +92,7 @@ export type QuickConnectStart = { code: string; secret: string };
 const authHeader = (deviceId: string) =>
   [
     `MediaBrowser Client="${encodeURIComponent(CLIENT_NAME)}"`,
-    `Device="${encodeURIComponent('Fire TV Stick HD')}"`,
+    `Device="${encodeURIComponent(DEVICE_NAME)}"`,
     `DeviceId="${encodeURIComponent(deviceId)}"`,
     `Version="${encodeURIComponent(CLIENT_VERSION)}"`,
   ].join(', ');

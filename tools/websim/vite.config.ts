@@ -43,6 +43,9 @@ export default defineConfig({
     __DEV__: 'true',
     global: 'globalThis',
     'process.env.NODE_ENV': JSON.stringify('development'),
+    // Nome proprio no servidor: com o mesmo "Fire TV Stick HD" da TV, os plays do
+    // simulador (pela VPS) se confundiam com os da TV (pela LAN) nos logs.
+    __JF_DEVICE_NAME__: JSON.stringify('Simulador (navegador)'),
   },
   server: { port: 5173, strictPort: true, fs: { allow: [path.resolve(__dirname, '..')] } },
   optimizeDeps: {
