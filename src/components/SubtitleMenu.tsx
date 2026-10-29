@@ -4,7 +4,7 @@ import { TVFocusGuideView } from '@amazon-devices/react-native-kepler';
 
 import { icons } from '../assets';
 import { Focusable } from './Focusable';
-import type { SubtitleTrack } from '../api/playback';
+import { say } from '../debug/log';
 import { colors, font, spacing } from '../theme';
 
 /**
@@ -19,20 +19,32 @@ import { colors, font, spacing } from '../theme';
  * posicao na tela a cada passo, e num controle remoto isso desorienta. A conta de
  * pagina fica no cabecalho, para dar a nocao de tamanho que a rolagem sozinha
  * esconde.
+ *
+ * O mesmo menu lista as faixas de audio (`kind="audio"`): a linha "Audio" no
+ * topo das legendas abre essa lista. Um menu so, aberto pelo ↑, como antes.
  */
 const VISIBLE_ROWS = 4;
 const ROW_HEIGHT = 46;
 
-type Entry = { key: string; label: string; value: number | null | 'reload' | 'sync' };
+type Entry = { key: string; label: string; value: number | null | 'reload' | 'sync' | 'audio' };
+
+/** O que o menu precisa de uma faixa (legenda ou audio). */
+type Track = { streamIndex: number; label: string };
 
 /** "+0,50 s" / "−1,25 s" / "0,00 s". */
 export const formatDelay = (seconds: number) =>
   `${seconds > 0 ? '+' : seconds < 0 ? '−' : ''}${Math.abs(seconds).toFixed(2).replace('.', ',')} s`;
 
 type Props = {
-  tracks: SubtitleTrack[];
+  /** 'audio': so as faixas, sem "Desligada", sincronia nem recarregar. */
+  kind?: 'subtitles' | 'audio';
+  tracks: Track[];
   current: number | null;
   onSelect: (streamIndex: number | null) => void;
+  /** Abre a lista de audio. So aparece com mais de uma faixa de audio. */
+  onAudio?: () => void;
+  /** Faixa de audio atual, para a linha "Audio · ..." das legendas. */
+  audioLabel?: string;
   /**
    * Relista as faixas do item. No catalogo sob demanda a legenda real pode
    * chegar depois do inicio do filme.
@@ -46,22 +58,31 @@ type Props = {
 };
 
 export const SubtitleMenu = ({
+  kind = 'subtitles',
   tracks,
   current,
   onSelect,
+  onAudio,
+  audioLabel,
   onReload,
   reloading,
   onSync,
   delay = 0,
 }: Props) => {
-  const entries = useMemo<Entry[]>(
-    () => [
+  const entries = useMemo<Entry[]>(() => {
+    const list: Entry[] = tracks.map(t => ({
+      key: String(t.streamIndex),
+      label: t.label,
+      value: t.streamIndex,
+    }));
+    if (kind === 'audio') return list;
+    return [
+      // No topo: e a troca que se procura logo ao abrir (filme no idioma errado).
+      ...(onAudio
+        ? [{ key: 'audio', label: `Áudio · ${audioLabel ?? '—'}`, value: 'audio' as const }]
+        : []),
       { key: 'off', label: 'Desligada', value: null },
-      ...tracks.map(t => ({
-        key: String(t.streamIndex),
-        label: t.label,
-        value: t.streamIndex,
-      })),
+      ...list,
       // Sincronia so faz sentido com uma legenda ligada.
       ...(onSync && current != null
         ? [{ key: 'sync', label: `Sincronia: ${formatDelay(delay)}`, value: 'sync' as const }]
@@ -69,9 +90,8 @@ export const SubtitleMenu = ({
       ...(onReload
         ? [{ key: 'reload', label: reloading ? 'Recarregando…' : 'Recarregar legendas', value: 'reload' as const }]
         : []),
-    ],
-    [tracks, onReload, reloading, onSync, current, delay],
-  );
+    ];
+  }, [kind, tracks, onAudio, audioLabel, onReload, reloading, onSync, current, delay]);
 
   const inicial = Math.max(
     0,
@@ -91,8 +111,11 @@ export const SubtitleMenu = ({
     }
   }, []);
 
+  // O foco vai ao log, como no OptionMenu: a bateria so aperta OK depois de ler
+  // em qual linha esta (Audio, uma faixa, Sincronia...).
   const aoFocar = useCallback((index: number) => {
     setFocado(index);
+    say(`faixas: foco ${entries[index]?.label ?? index}`);
 
     let proximo = topo.current;
     if (index < proximo) proximo = index;
@@ -104,7 +127,7 @@ export const SubtitleMenu = ({
       // ao repeat do direcional e o foco sai da janela.
       scroll.current?.scrollTo({ y: proximo * ROW_HEIGHT, animated: false });
     }
-  }, []);
+  }, [entries]);
 
   const paginas = Math.ceil(entries.length / VISIBLE_ROWS);
   const pagina = Math.floor(focado / VISIBLE_ROWS) + 1;
@@ -113,8 +136,11 @@ export const SubtitleMenu = ({
     <View style={styles.menu}>
       <View style={styles.header}>
         <View style={styles.titleRow}>
-          <Image source={icons.subtitles} style={styles.titleIcon} />
-          <Text style={styles.title}>Legendas</Text>
+          <Image
+            source={kind === 'audio' ? icons.audio : icons.subtitles}
+            style={styles.titleIcon}
+          />
+          <Text style={styles.title}>{kind === 'audio' ? 'Áudio' : 'Legendas'}</Text>
         </View>
         <Text style={styles.counter}>
           {focado + 1}/{entries.length} · pág. {pagina} de {paginas}
@@ -140,9 +166,11 @@ export const SubtitleMenu = ({
                     ? 'replay'
                     : entry.value === 'sync'
                       ? 'forward'
-                      : entry.value === current
-                        ? 'check'
-                        : undefined
+                      : entry.value === 'audio'
+                        ? 'audio'
+                        : entry.value === current
+                          ? 'check'
+                          : undefined
                 }
                 hasTVPreferredFocus={index === inicial}
                 variant="ghost"
@@ -152,13 +180,16 @@ export const SubtitleMenu = ({
                     ? onReload?.()
                     : entry.value === 'sync'
                       ? onSync?.()
-                      : onSelect(entry.value)
+                      : entry.value === 'audio'
+                        ? onAudio?.()
+                        : onSelect(entry.value)
                 }
                 contentStyle={[
                   styles.item,
                   entry.value !== current &&
                     entry.value !== 'reload' &&
                     entry.value !== 'sync' &&
+                    entry.value !== 'audio' &&
                     styles.itemIndent,
                 ]}
               />

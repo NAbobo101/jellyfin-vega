@@ -1,5 +1,4 @@
 import { getMediaSegmentsApi } from '@jellyfin/sdk/lib/utils/api/media-segments-api';
-import { getPlaystateApi } from '@jellyfin/sdk/lib/utils/api/playstate-api';
 import { getTvShowsApi } from '@jellyfin/sdk/lib/utils/api/tv-shows-api';
 import { getUserApi } from '@jellyfin/sdk/lib/utils/api/user-api';
 import { ItemFields, MediaSegmentType } from '@jellyfin/sdk/lib/generated-client/models';
@@ -69,12 +68,4 @@ export const fetchNextEpisode = async (params: {
 export const fetchAutoplay = async (): Promise<boolean> => {
   const { data } = await getUserApi(getApi()).getCurrentUser({ timeout: SEGMENTS_TIMEOUT_MS });
   return data.Configuration?.EnableNextEpisodeAutoPlay === true;
-};
-
-/**
- * Marca como assistido. Sem isso, pular os creditos para o proximo deixa o
- * episodio "em andamento" e o "Proximo" do servidor aponta para ele de novo.
- */
-export const markPlayed = async (itemId: string, userId: string): Promise<void> => {
-  await getPlaystateApi(getApi()).markPlayedItem({ itemId, userId });
 };

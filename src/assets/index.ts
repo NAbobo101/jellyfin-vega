@@ -29,6 +29,9 @@ export const icons = {
   filter: require('./icons/filter.png'),
   tag: require('./icons/tag.png'),
   close: require('./icons/close.png'),
+  favorite: require('./icons/favorite.png'),
+  favoriteBorder: require('./icons/favoriteBorder.png'),
+  audio: require('./icons/audio.png'),
 };
 
 export type IconName = keyof typeof icons;

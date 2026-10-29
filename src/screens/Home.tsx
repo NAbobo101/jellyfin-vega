@@ -8,6 +8,7 @@ import {images} from '../assets';
 import {backdropUrl} from '../api/images';
 import {
   episodeCode,
+  fetchFavorites,
   fetchLatest,
   fetchNextUp,
   fetchResume,
@@ -17,6 +18,7 @@ import {
 import {Backdrop} from '../components/Backdrop';
 import {Fade} from '../components/Fade';
 import {Focusable} from '../components/Focusable';
+import {shapeForLibrary} from '../components/Poster';
 import {Row} from '../components/Row';
 import {say, sayMem} from '../debug/log';
 import {createFocusBus, useSettledItem, type FocusBus} from '../hooks/focusBus';
@@ -30,8 +32,8 @@ const HERO_SETTLE_MS = 350;
 /** Onde comeca a area das linhas. O destaque ocupa tudo acima. */
 const ROWS_TOP = 196;
 
-/** Bibliotecas que ganham linha de "adicionados recentemente". */
-const LATEST_TYPES = new Set(['movies', 'tvshows']);
+/** Bibliotecas que ganham linha de "adicionados recentemente" (homevideos = Esportes). */
+const LATEST_TYPES = new Set(['movies', 'tvshows', 'homevideos']);
 
 type Props = {onLogout: () => void};
 
@@ -51,6 +53,11 @@ export const Home = ({onLogout}: Props) => {
   const nextUp = useQuery({
     queryKey: ['nextUp', userId],
     queryFn: () => fetchNextUp(userId),
+  });
+  // Fora do "pronta": a Home nao espera os favoritos para aparecer.
+  const favorites = useQuery({
+    queryKey: ['favorites', userId],
+    queryFn: () => fetchFavorites(userId),
   });
 
   const latestViews = (views.data ?? []).filter((v) =>
@@ -242,6 +249,18 @@ export const Home = ({onLogout}: Props) => {
                 preferFocus={firstRow === 'nextUp'}
               />
             </View>
+            {/* Paisagem: mistura filmes, series, episodios e videos de Esportes. */}
+            <View ref={rowRef('favorites')}>
+              <Row
+                title="Favoritos"
+                items={favorites.data ?? []}
+                shape="landscape"
+                rowKey="favorites"
+                onRowFocus={snapTo}
+                onSelect={openItem}
+                onItemFocus={bus.publish}
+              />
+            </View>
             <View ref={rowRef('views')}>
               <Row
                 title="Bibliotecas"
@@ -258,6 +277,7 @@ export const Home = ({onLogout}: Props) => {
                 <Row
                   title={`Adicionados em ${view.Name}`}
                   items={items}
+                  shape={shapeForLibrary(view.CollectionType)}
                   rowKey={`latest:${view.Id}`}
                   onRowFocus={snapTo}
                   onSelect={openItem}

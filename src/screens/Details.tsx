@@ -5,11 +5,12 @@ import {
   useNavigation,
   useRoute,
 } from '@amazon-devices/react-navigation__native';
-import {useQuery} from '@tanstack/react-query';
+import {useQuery, useQueryClient} from '@tanstack/react-query';
 import {BaseItemKind} from '@jellyfin/sdk/lib/generated-client/models';
 import type {BaseItemDto} from '@jellyfin/sdk/lib/generated-client/models';
 
 import {backdropUrl, landscapeUrl, posterUrl} from '../api/images';
+import {setFavorite, setPlayed} from '../api/userData';
 import {
   episodeCode,
   fetchEpisodes,
@@ -38,6 +39,18 @@ const PLAYABLE: readonly BaseItemKind[] = [
   BaseItemKind.Video,
   BaseItemKind.MusicVideo,
   BaseItemKind.Trailer,
+];
+
+/** Listas que mostram assistido/favorito e precisam reler depois de uma troca. */
+const USER_DATA_LISTS = [
+  'resume',
+  'nextUp',
+  'seriesNextUp',
+  'episodes',
+  'latest',
+  'favorites',
+  'library',
+  'search',
 ];
 
 export const Details = () => {
@@ -105,6 +118,45 @@ export const Details = () => {
     [navigation],
   );
 
+  // --- assistido e favorito -------------------------------------------------------
+  // A resposta do servidor ja traz o UserData novo: a tela se atualiza com ele sem
+  // reler o item. As listas que mostram o item (Home, biblioteca, temporada) sao
+  // invalidadas: a Home, montada embaixo na pilha, rele na hora.
+  const queryClient = useQueryClient();
+  const userDataBusy = useRef(false);
+  const toggleUserData = useCallback(
+    async (kind: 'played' | 'favorite') => {
+      const current = queryClient.getQueryData<BaseItemDto>(['item', params.id]);
+      if (!current || userDataBusy.current) return;
+      userDataBusy.current = true;
+      try {
+        const data =
+          kind === 'played'
+            ? await setPlayed(params.id, userId, !current.UserData?.Played)
+            : await setFavorite(
+                params.id,
+                userId,
+                !current.UserData?.IsFavorite,
+              );
+        queryClient.setQueryData<BaseItemDto>(['item', params.id], (old) =>
+          old ? {...old, UserData: {...old.UserData, ...data}} : old,
+        );
+        for (const key of USER_DATA_LISTS) {
+          void queryClient.invalidateQueries({queryKey: [key]});
+        }
+      } catch (err: any) {
+        say(
+          `details: falha ao mudar ${kind} (HTTP ${
+            err?.response?.status ?? '-'
+          })`,
+        );
+      } finally {
+        userDataBusy.current = false;
+      }
+    },
+    [queryClient, params.id, userId],
+  );
+
   // --- rolagem guiada pelo foco -------------------------------------------------
   // Duas "zonas": botoes em cima, episodios embaixo. Entrar nos episodios rola a
   // tela ate eles, com a sinopse do episodio focado inteira a vista; voltar aos
@@ -166,6 +218,38 @@ export const Details = () => {
   const progress = watchedFraction(data);
   const resumable = progress > 0 && progress < 0.95;
   const played = data.UserData?.Played === true;
+  const favorite = data.UserData?.IsFavorite === true;
+
+  // Acoes secundarias, so com icone; o rotulo aparece no foco. O foco vai ao log:
+  // a bateria so aperta OK nelas depois de ler qual esta focada.
+  const playedButton = (
+    <Focusable
+      compact
+      icon="check"
+      selected={played}
+      label={played ? 'Desmarcar assistido' : 'Marcar como assistido'}
+      onFocus={() => {
+        showTop();
+        say(`details: foco Assistido (${played ? 'sim' : 'nao'})`);
+      }}
+      onPress={() => void toggleUserData('played')}
+      style={styles.spaced}
+    />
+  );
+  const favoriteButton = (
+    <Focusable
+      compact
+      icon={favorite ? 'favorite' : 'favoriteBorder'}
+      selected={favorite}
+      label={favorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'}
+      onFocus={() => {
+        showTop();
+        say(`details: foco Favorito (${favorite ? 'sim' : 'nao'})`);
+      }}
+      onPress={() => void toggleUserData('favorite')}
+      style={styles.spaced}
+    />
+  );
 
   const chips = metaParts(data);
   const genres = data.Genres?.slice(0, 3).join('  ·  ');
@@ -293,6 +377,8 @@ export const Details = () => {
                         style={styles.spaced}
                       />
                     ) : null}
+                    {playedButton}
+                    {favoriteButton}
                   </TVFocusGuideView>
                 ) : null}
 
@@ -318,6 +404,9 @@ export const Details = () => {
                         })
                       }
                     />
+                    {/* Serie inteira como assistida fica de fora: muda dezenas de
+                        episodios de uma vez. So o favorito. */}
+                    {favoriteButton}
                   </TVFocusGuideView>
                 ) : null}
 

@@ -45,6 +45,10 @@ export const itemTypesFor = (collectionType?: string | null): BaseItemKind[] | u
       return [BaseItemKind.Series];
     case 'boxsets':
       return [BaseItemKind.BoxSet];
+    // "Esportes" do servidor: videos avulsos dentro de pastas. Sem o filtro a
+    // grade trazia a propria pasta como um cartao que nao abre nada.
+    case 'homevideos':
+      return [BaseItemKind.Video];
     default:
       return undefined;
   }
@@ -140,7 +144,12 @@ export const fetchGenres = async (params: {
 };
 
 /** Tipos que a busca global procura, na ordem em que as linhas aparecem. */
-export const SEARCH_TYPES = [BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Episode];
+export const SEARCH_TYPES = [
+  BaseItemKind.Movie,
+  BaseItemKind.Series,
+  BaseItemKind.Episode,
+  BaseItemKind.Video,
+];
 
 /**
  * Busca por nome no servidor inteiro (ou numa biblioteca, com `parentId`).
@@ -170,12 +179,12 @@ export const searchItems = async (params: {
   return items;
 };
 
-/** "Continuar assistindo". */
+/** "Continuar assistindo". `Video` traz os jogos de Esportes, como no web oficial. */
 export const fetchResume = async (userId: string): Promise<BaseItemDto[]> => {
   const { data } = await getItemsApi(getApi()).getResumeItems({
     userId,
     limit: 12,
-    includeItemTypes: [BaseItemKind.Movie, BaseItemKind.Episode],
+    includeItemTypes: [BaseItemKind.Movie, BaseItemKind.Episode, BaseItemKind.Video],
     fields: RICH_FIELDS,
     imageTypeLimit: 1,
     enableImageTypes: LIST_IMAGES,
@@ -189,6 +198,31 @@ export const fetchNextUp = async (userId: string): Promise<BaseItemDto[]> => {
     userId,
     limit: 12,
     enableResumable: false,
+    fields: RICH_FIELDS,
+    imageTypeLimit: 1,
+    enableImageTypes: LIST_IMAGES,
+  });
+  return data.Items ?? [];
+};
+
+/**
+ * Favoritos do usuario, de todas as bibliotecas (o web oficial tem uma aba so
+ * para eles). Inclui itens do catalogo sob demanda: abrir Detalhes e seguro.
+ */
+export const fetchFavorites = async (userId: string): Promise<BaseItemDto[]> => {
+  const { data } = await getItemsApi(getApi()).getItems({
+    userId,
+    filters: [ItemFilter.IsFavorite],
+    includeItemTypes: [
+      BaseItemKind.Movie,
+      BaseItemKind.Series,
+      BaseItemKind.Episode,
+      BaseItemKind.Video,
+    ],
+    recursive: true,
+    sortBy: [ItemSortBy.SortName],
+    sortOrder: [SortOrder.Ascending],
+    limit: 24,
     fields: RICH_FIELDS,
     imageTypeLimit: 1,
     enableImageTypes: LIST_IMAGES,

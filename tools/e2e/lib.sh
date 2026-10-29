@@ -270,9 +270,20 @@ open_by_search() {
 
 # Leva o player para perto de <alvo> segundos: N toques de 10 s em laco no aparelho
 # (~0,3 s entre eles, menos que os 700 ms do debounce: o app manda UM seek so).
+#
+# A posicao e a do item ATUAL: so conta o que veio depois da ultima "tela Player".
+# Medido na TV em 29/10: lendo a ultima posicao do log inteiro, The Boys T1E1 recebeu
+# 38 toques (ate 380 s) em vez de 355, porque a ultima era a do T4E2 (3177 s), e o
+# Ruptura T2E3 foi parar em 2711 s pelo mesmo motivo. Espera ate 15 s pela primeira.
+current_pos() {
+  log_lines | awk '/tela Player: id=/ { p = "" }
+    /player: pos=/ { if (match($0, /pos=[0-9]+/)) p = substr($0, RSTART + 4, RLENGTH - 4) }
+    END { print p }'
+}
 seek_near() {
-  local alvo=$1 pos n
-  pos=$(log_lines | grep -ao 'player: pos=[0-9]*' | tail -1 | sed 's/.*pos=//')
+  local alvo=$1 pos n i=0
+  pos=$(current_pos)
+  while [ -z "$pos" ] && [ "$i" -lt 30 ]; do sleep 0.5; pos=$(current_pos); i=$((i + 1)); done
   n=$(( (alvo - ${pos:-0}) / 10 ))
   [ "$n" -gt 0 ] || return 0
   mark
