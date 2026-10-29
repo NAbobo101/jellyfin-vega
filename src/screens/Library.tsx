@@ -18,7 +18,14 @@ import {
 } from '../api/library';
 import { Focusable } from '../components/Focusable';
 import { OptionMenu } from '../components/OptionMenu';
-import { CARD, CARD_GAP, Poster, cardBlockHeight } from '../components/Poster';
+import {
+  CARD,
+  CARD_GAP,
+  Poster,
+  cardBlockHeight,
+  shapeForLibrary,
+  type CardShape,
+} from '../components/Poster';
 import type { Nav, ScreenRoute } from '../navigation';
 import { say, sayMem } from '../debug/log';
 import { setBackInterceptor } from '../hooks/backInterceptor';
@@ -28,10 +35,8 @@ import { useSession } from '../store/session';
 import { colors, font, radius, spacing } from '../theme';
 
 const SCREEN_WIDTH = Dimensions.get('window').width;
-const COLUMNS = Math.max(
-  3,
-  Math.floor((SCREEN_WIDTH - spacing.xl * 2) / (CARD.portrait.width + CARD_GAP)),
-);
+const columnsFor = (shape: CardShape) =>
+  Math.max(3, Math.floor((SCREEN_WIDTH - spacing.xl * 2) / (CARD[shape].width + CARD_GAP)));
 /** Folga para o cartao focado crescer sem ser cortado pela borda da grade. */
 const FOCUS_ROOM = spacing.sm + 2;
 /** Busca dentro da biblioteca: espera depois da ultima letra, como a busca global. */
@@ -49,6 +54,7 @@ const NOUNS: Record<string, [string, string]> = {
   movies: ['filme', 'filmes'],
   tvshows: ['série', 'séries'],
   boxsets: ['coleção', 'coleções'],
+  homevideos: ['vídeo', 'vídeos'],
 };
 
 const countLabel = (total: number, collectionType?: string | null) => {
@@ -65,6 +71,8 @@ export const Library = () => {
   const navigation = useNavigation<Nav>();
   const { params } = useRoute<ScreenRoute<'Library'>>();
   const userId = useSession(s => s.userId)!;
+  const shape = shapeForLibrary(params.collectionType);
+  const columns = columnsFor(shape);
 
   const focusScope = useFocusMemory('biblioteca');
 
@@ -231,7 +239,7 @@ export const Library = () => {
         style={styles.cell}
         onFocus={() => {
           gridEnteredRef.current = true;
-          const row = Math.floor(index / COLUMNS);
+          const row = Math.floor(index / columns);
           if (row !== gridRowRef.current) {
             gridRowRef.current = row;
             say(`library: grade linha ${row}`);
@@ -243,18 +251,19 @@ export const Library = () => {
             listRef.current?.scrollToIndex({ index, viewPosition: 0.15, animated: GRID_SCROLL_ANIMATED });
           }
           const { count, hasNext, fetching, fetchNext } = paging.current;
-          if (index >= count - COLUMNS * 2 && hasNext && !fetching) {
+          if (index >= count - columns * 2 && hasNext && !fetching) {
             void fetchNext();
           }
         }}>
         <Poster
           item={item}
           onPress={openItem}
+          shape={shape}
           hasTVPreferredFocus={index === 0 && !gridEnteredRef.current}
         />
       </View>
     ),
-    [openItem],
+    [openItem, shape, columns],
   );
 
   const sortShort = LIBRARY_SORTS.find(s => s.key === libQuery.sort)?.short ?? 'A–Z';
@@ -371,9 +380,9 @@ export const Library = () => {
           data={items}
           renderItem={renderItem}
           keyExtractor={(item, index) => item.Id ?? `cell-${index}`}
-          numColumns={COLUMNS}
+          numColumns={columns}
           removeClippedSubviews={false}
-          drawDistance={cardBlockHeight('portrait') * 4}
+          drawDistance={cardBlockHeight(shape) * 4}
           contentContainerStyle={styles.gridContent}
           onEndReached={() => {
             if (query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage();

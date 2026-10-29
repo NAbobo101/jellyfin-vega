@@ -24,6 +24,13 @@ const LABEL_HEIGHT = 38;
 
 export const cardBlockHeight = (shape: CardShape) => CARD[shape].height + spacing.sm + LABEL_HEIGHT;
 
+/**
+ * Formato dos cartoes de uma biblioteca. Os videos de "Esportes" (homevideos) tem
+ * imagem 16:9 ou nenhuma; num cartao de capa 2:3 a imagem saia cortada ao meio.
+ */
+export const shapeForLibrary = (collectionType?: string | null): CardShape =>
+  collectionType === 'homevideos' ? 'landscape' : 'portrait';
+
 type Props = {
   item: BaseItemDto;
   onPress: (item: BaseItemDto) => void;

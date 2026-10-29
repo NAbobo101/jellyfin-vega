@@ -36,10 +36,12 @@ const GROUPS: { type: BaseItemKind; label: string; shape: CardShape }[] = [
   { type: BaseItemKind.Movie, label: 'Filmes', shape: 'portrait' },
   { type: BaseItemKind.Series, label: 'Séries', shape: 'portrait' },
   { type: BaseItemKind.Episode, label: 'Episódios', shape: 'landscape' },
+  // Os jogos de Esportes. Por ultimo: a bateria desce as linhas na ordem do log.
+  { type: BaseItemKind.Video, label: 'Vídeos', shape: 'landscape' },
 ];
 
 /**
- * Busca no servidor inteiro: filmes, series e episodios por nome.
+ * Busca no servidor inteiro: filmes, series, episodios e videos avulsos por nome.
  *
  * O campo usa o teclado do sistema (meia tela), como o login. Os resultados
  * chegam enquanto se digita, 600 ms depois da ultima letra - cada letra nao vira

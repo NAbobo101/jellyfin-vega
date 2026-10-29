@@ -17,6 +17,7 @@ import {
 import {Backdrop} from '../components/Backdrop';
 import {Fade} from '../components/Fade';
 import {Focusable} from '../components/Focusable';
+import {shapeForLibrary} from '../components/Poster';
 import {Row} from '../components/Row';
 import {say, sayMem} from '../debug/log';
 import {createFocusBus, useSettledItem, type FocusBus} from '../hooks/focusBus';
@@ -30,8 +31,8 @@ const HERO_SETTLE_MS = 350;
 /** Onde comeca a area das linhas. O destaque ocupa tudo acima. */
 const ROWS_TOP = 196;
 
-/** Bibliotecas que ganham linha de "adicionados recentemente". */
-const LATEST_TYPES = new Set(['movies', 'tvshows']);
+/** Bibliotecas que ganham linha de "adicionados recentemente" (homevideos = Esportes). */
+const LATEST_TYPES = new Set(['movies', 'tvshows', 'homevideos']);
 
 type Props = {onLogout: () => void};
 
@@ -258,6 +259,7 @@ export const Home = ({onLogout}: Props) => {
                 <Row
                   title={`Adicionados em ${view.Name}`}
                   items={items}
+                  shape={shapeForLibrary(view.CollectionType)}
                   rowKey={`latest:${view.Id}`}
                   onRowFocus={snapTo}
                   onSelect={openItem}
