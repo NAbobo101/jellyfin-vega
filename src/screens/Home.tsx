@@ -8,6 +8,7 @@ import {images} from '../assets';
 import {backdropUrl} from '../api/images';
 import {
   episodeCode,
+  fetchFavorites,
   fetchLatest,
   fetchNextUp,
   fetchResume,
@@ -52,6 +53,11 @@ export const Home = ({onLogout}: Props) => {
   const nextUp = useQuery({
     queryKey: ['nextUp', userId],
     queryFn: () => fetchNextUp(userId),
+  });
+  // Fora do "pronta": a Home nao espera os favoritos para aparecer.
+  const favorites = useQuery({
+    queryKey: ['favorites', userId],
+    queryFn: () => fetchFavorites(userId),
   });
 
   const latestViews = (views.data ?? []).filter((v) =>
@@ -241,6 +247,18 @@ export const Home = ({onLogout}: Props) => {
                 onSelect={openItem}
                 onItemFocus={bus.publish}
                 preferFocus={firstRow === 'nextUp'}
+              />
+            </View>
+            {/* Paisagem: mistura filmes, series, episodios e videos de Esportes. */}
+            <View ref={rowRef('favorites')}>
+              <Row
+                title="Favoritos"
+                items={favorites.data ?? []}
+                shape="landscape"
+                rowKey="favorites"
+                onRowFocus={snapTo}
+                onSelect={openItem}
+                onItemFocus={bus.publish}
               />
             </View>
             <View ref={rowRef('views')}>

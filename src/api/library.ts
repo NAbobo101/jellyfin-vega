@@ -206,6 +206,31 @@ export const fetchNextUp = async (userId: string): Promise<BaseItemDto[]> => {
 };
 
 /**
+ * Favoritos do usuario, de todas as bibliotecas (o web oficial tem uma aba so
+ * para eles). Inclui itens do catalogo sob demanda: abrir Detalhes e seguro.
+ */
+export const fetchFavorites = async (userId: string): Promise<BaseItemDto[]> => {
+  const { data } = await getItemsApi(getApi()).getItems({
+    userId,
+    filters: [ItemFilter.IsFavorite],
+    includeItemTypes: [
+      BaseItemKind.Movie,
+      BaseItemKind.Series,
+      BaseItemKind.Episode,
+      BaseItemKind.Video,
+    ],
+    recursive: true,
+    sortBy: [ItemSortBy.SortName],
+    sortOrder: [SortOrder.Ascending],
+    limit: 24,
+    fields: RICH_FIELDS,
+    imageTypeLimit: 1,
+    enableImageTypes: LIST_IMAGES,
+  });
+  return data.Items ?? [];
+};
+
+/**
  * O episodio a assistir de UMA serie: o que esta em andamento, ou o proximo nao
  * visto. E o que o botao "Assistir" da serie toca. Aqui `enableResumable` fica
  * ligado - ao contrario da Home, onde o em-andamento ja aparece no "Continuar".
