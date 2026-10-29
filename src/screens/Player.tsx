@@ -28,7 +28,7 @@ import {
   hasCachedCues,
   refreshSubtitles,
 } from '../api/playback';
-import type { PlaybackPlan, SubtitleTrack } from '../api/playback';
+import type { AudioTrack, PlaybackPlan, SubtitleTrack } from '../api/playback';
 import { say, sayMem } from '../debug/log';
 import type { Nav, ScreenRoute } from '../navigation';
 import { Focusable } from '../components/Focusable';
@@ -37,6 +37,7 @@ import { VideoHandler } from '../player/VideoHandler';
 import { SubtitleOverlay } from '../player/SubtitleOverlay';
 import { publishTime } from '../player/timeBus';
 import type { Cue } from '../player/subtitles';
+import { pickAudioIndex } from '../player/tracks';
 import {
   SKIPPABLE,
   SKIPPED_LABEL,
@@ -89,6 +90,12 @@ const MOVIE_SKIPPABLE: SegmentKind[] = [...SKIPPABLE, 'Outro'];
 type SkipState = { segment: Segment; mode: 'ask' | 'skipped' };
 type CardState = { kind: 'next' | 'still' };
 
+/**
+ * "Turkish", "PT-BR 5.1": o comeco do DisplayTitle do servidor, que segue com
+ * codec, canais e "Padrao" separados por " - ". Cabe na linha do menu.
+ */
+const audioShortLabel = (track?: AudioTrack) => track?.label.split(' - ')[0];
+
 const formatTime = (seconds: number) => {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
   const total = Math.floor(seconds);
@@ -124,6 +131,16 @@ export const Player = () => {
     tracksRef.current = next;
     setTracksState(next);
   }, []);
+  // Faixas de audio do plano e a que esta tocando. Trocar custa um PlaybackInfo
+  // e um transcode novos (o servidor so transcodifica uma faixa de audio).
+  const [audioTracks, setAudioTracks] = useState<AudioTrack[]>([]);
+  const [audioStream, setAudioStream] = useState<number | null>(null);
+  /** Faixa PEDIDA: escolha do usuario ou herdada do episodio anterior. null = a do servidor. */
+  const audioStreamRef = useRef<number | null>(null);
+  /** Idioma dessa escolha: vai para o proximo episodio. */
+  const audioLangRef = useRef<string | null>(null);
+  /** O menu do ↑ mostra as legendas ou, pela linha "Audio", as faixas de audio. */
+  const [menuKind, setMenuKind] = useState<'subtitles' | 'audio'>('subtitles');
   // Sincronia da legenda em segundos (+ = legenda mais tarde), ajustada pelo
   // usuario e lembrada POR TITULO no aparelho: o arquivo de legenda do catalogo
   // pode ser de outra edicao do filme, e so quem assiste sabe quanto corrigir.
@@ -310,6 +327,7 @@ export const Player = () => {
   const closeMenu = useCallback((manterPausado = false) => {
     menuOpenRef.current = false;
     setSubtitleMenu(false);
+    setMenuKind('subtitles');
     if (manterPausado) return;
     if (pausadoPeloMenuRef.current) {
       pausadoPeloMenuRef.current = false;
@@ -617,7 +635,12 @@ export const Player = () => {
       handlerRef.current = null;
       setTimeout(() => {
         sayMem('Player troca de episodio');
-        navigation.replace('Player', { id: next.Id!, resume: true, autoRun: run });
+        navigation.replace('Player', {
+          id: next.Id!,
+          resume: true,
+          autoRun: run,
+          audioLang: audioLangRef.current ?? undefined,
+        });
       }, BACK_DELAY_MS);
     },
     [closeCard, hideSkip, runtimeSeconds, autoRun, stopReport, params.id, userId, refreshLists, navigation],
@@ -753,15 +776,38 @@ export const Player = () => {
           const fresh = await fetchItem(params.id, userId).catch(() => itemRef.current);
           startTicks = fresh?.UserData?.PlaybackPositionTicks ?? 0;
         }
+        // Proximo episodio depois de uma troca de audio: a faixa no mesmo idioma,
+        // achada pelos METADADOS do item - nunca por um PlaybackInfo a mais. Uma vez
+        // so; recargas (legenda de imagem, "Tentar de novo") ja tem a faixa na ref.
+        let sourceId = planRef.current?.mediaSourceId;
+        if (params.audioLang && audioLangRef.current == null) {
+          audioLangRef.current = params.audioLang;
+          const meta = itemRef.current ?? (await fetchItem(params.id, userId).catch(() => null));
+          const source = meta?.MediaSources?.[0];
+          audioStreamRef.current = pickAudioIndex(source?.MediaStreams ?? meta?.MediaStreams, params.audioLang);
+          sourceId = sourceId ?? source?.Id ?? undefined;
+          say(
+            `audio: idioma do episodio anterior '${params.audioLang}' -> ` +
+              `${audioStreamRef.current != null ? `faixa ${audioStreamRef.current}` : 'a do servidor'}`,
+          );
+        }
+        // Faixa pedida (audio escolhido, legenda de imagem, legenda mantida numa
+        // troca de audio) so vale com o MediaSourceId junto. Sem pedido, nada
+        // muda na abertura: o servidor escolhe pelas preferencias do usuario.
+        const wantsTracks = audioStreamRef.current != null || subtitleStreamIndex !== undefined;
         const plan = await planPlayback({
           itemId: params.id,
           userId,
           startPositionTicks: startTicks,
+          audioStreamIndex: audioStreamRef.current ?? undefined,
+          mediaSourceId: wantsTracks ? sourceId : undefined,
           forceTranscode,
           subtitleStreamIndex,
         });
         if (cancelledRef.current) return;
         planRef.current = plan;
+        setAudioTracks(plan.audioTracks);
+        setAudioStream(plan.audioStreamIndex);
         // Quem decide o offset e o VideoHandler, medindo a playlist (onTimeline).
         streamOffsetRef.current = 0;
         positionRef.current = ticksToMs(startTicks) / 1000;
@@ -849,7 +895,7 @@ export const Player = () => {
         say(`player: falha ao preparar: ${err?.message ?? err}`);
       }
     },
-    [params.id, params.resume, userId, leave, stopReport, setTracks, reportNow],
+    [params.id, params.resume, params.audioLang, userId, leave, stopReport, setTracks, reportNow],
   );
 
   /**
@@ -950,16 +996,50 @@ export const Player = () => {
       pausedRef.current = false;
       setPaused(false);
       closeMenu();
-      restartWithSubtitleRef.current?.(streamIndex);
+      restartWithRef.current?.({ subtitle: streamIndex });
     },
     [closeMenu, pokeControls, reportNow],
   );
 
-  // Legenda de imagem exige um novo PlaybackInfo: o servidor queima a faixa no
-  // video. Recomeca do ponto onde estava.
-  const restartWithSubtitleRef = useRef<((streamIndex: number) => void) | null>(null);
-  const restartWithSubtitle = useCallback(
-    (streamIndex: number) => {
+  /** Linha "Audio" do menu: troca a lista para as faixas de audio. */
+  const openAudioMenu = useCallback(() => {
+    pokeControls();
+    setMenuKind('audio');
+  }, [pokeControls]);
+
+  /**
+   * Outra faixa de audio. O transcode do servidor leva UMA faixa de audio, entao
+   * trocar e um PlaybackInfo novo, do ponto onde estava, como na legenda de
+   * imagem. A escolha vai nos reportes e o servidor a lembra para o item; o
+   * idioma segue para o proximo episodio.
+   */
+  const chooseAudio = useCallback(
+    (streamIndex: number | null) => {
+      const plan = planRef.current;
+      const track = plan?.audioTracks.find(t => t.streamIndex === streamIndex);
+      if (!plan || !track || streamIndex === plan.audioStreamIndex) {
+        closeMenu();
+        return;
+      }
+      say(`player: audio ${streamIndex} (${track.language || track.label}), recarregando`);
+      audioStreamRef.current = streamIndex;
+      audioLangRef.current = track.language || null;
+      pausadoPeloMenuRef.current = false;
+      pausedRef.current = false;
+      setPaused(false);
+      closeMenu();
+      restartWithRef.current?.({});
+    },
+    [closeMenu],
+  );
+
+  /**
+   * Novo PlaybackInfo do ponto onde estava: legenda de imagem (o servidor a
+   * queima no video) ou outra faixa de audio (a ref ja tem a escolhida).
+   */
+  const restartWithRef = useRef<((change: { subtitle?: number }) => void) | null>(null);
+  const restartWith = useCallback(
+    (change: { subtitle?: number }) => {
       const at = positionRef.current;
       // A sessao antiga acaba aqui (outro PlaySessionId vem no novo PlaybackInfo).
       stopReport();
@@ -968,11 +1048,18 @@ export const Player = () => {
       startedRef.current = false;
       setReady(false);
       setBuffering(true);
-      void startPlayback(true, streamIndex, at);
+      if (change.subtitle !== undefined) {
+        void startPlayback(true, change.subtitle, at);
+        return;
+      }
+      // Troca de audio: a legenda que estava ligada continua (-1 = nenhuma; sem
+      // isso o servidor aplicaria a padrao e poderia queimar uma de imagem).
+      const keep = subtitleStreamRef.current;
+      void startPlayback(true, keep ?? -1, at, keep);
     },
     [startPlayback, stopReport],
   );
-  restartWithSubtitleRef.current = restartWithSubtitle;
+  restartWithRef.current = restartWith;
 
   /**
    * "Tentar de novo" da tela de erro. A nova tentativa automatica (uma, so por
@@ -1340,18 +1427,24 @@ export const Player = () => {
             <View style={styles.hints}>
               <Hint icon={paused ? 'play' : 'pause'} label={paused ? 'OK continua' : 'OK pausa'} />
               <Hint icon="rewind" label="← →  10 s" />
-              <Hint icon="subtitles" label="↑  Legendas" />
+              <Hint icon="subtitles" label="↑  Legendas e áudio" />
               <Hint icon="back" label="Voltar sai" />
             </View>
           </View>
         </View>
       ) : null}
 
-      {subtitleMenu ? (
+      {subtitleMenu && menuKind === 'audio' ? (
+        <SubtitleMenu key="audio" kind="audio" tracks={audioTracks} current={audioStream} onSelect={chooseAudio} />
+      ) : subtitleMenu ? (
         <SubtitleMenu
+          key="subtitles"
           tracks={tracks}
           current={subtitleStream}
           onSelect={chooseSubtitle}
+          // Com uma faixa so nao ha o que trocar: a linha nem aparece.
+          onAudio={audioTracks.length > 1 ? openAudioMenu : undefined}
+          audioLabel={audioShortLabel(audioTracks.find(t => t.streamIndex === audioStream))}
           onReload={() => void reloadSubtitles()}
           reloading={subtitleLoading}
           onSync={openSync}

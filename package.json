@@ -17,7 +17,7 @@
     "build:app": "npm-run-all build:release",
     "build": "npm-run-all build:release",
     "release": "npm-run-all lint test build:app",
-    "test:node": "node test/subtitles.node.js && node test/segments.node.js"
+    "test:node": "node test/subtitles.node.js && node test/segments.node.js && node test/tracks.node.js"
   },
   "dependencies": {
     "@amazon-devices/react-native-gesture-handler": "~4.0.0",

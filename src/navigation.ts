@@ -10,9 +10,10 @@ export type RootStackParamList = {
   /**
    * `autoRun`: quantos episodios seguidos entraram por autoplay ate este (para o
    * "Ainda esta assistindo?"). `startAt` (so no desenvolvimento): comeca neste
-   * segundo do filme.
+   * segundo do filme. `audioLang`: idioma de audio escolhido no episodio
+   * anterior ("eng"), para o proximo abrir na mesma lingua.
    */
-  Player: { id: string; resume: boolean; autoRun?: number; startAt?: number };
+  Player: { id: string; resume: boolean; autoRun?: number; startAt?: number; audioLang?: string };
   Settings: undefined;
   Search: undefined;
   /**

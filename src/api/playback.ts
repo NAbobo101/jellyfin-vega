@@ -50,6 +50,14 @@ export type SubtitleTrack = {
   mimeType?: string;
 };
 
+export type AudioTrack = {
+  /** Indice do stream no MediaSource - o que o servidor espera em AudioStreamIndex. */
+  streamIndex: number;
+  label: string;
+  /** Codigo de 3 letras ("eng", "por"); vazio se o arquivo nao diz. */
+  language: string;
+};
+
 export type PlaybackPlan = {
   url: string;
   /** 'MP4' = modo URL nativo (sem MSE). 'HLS' = precisa do hls.js. */
@@ -64,11 +72,14 @@ export type PlaybackPlan = {
   /** Escolhida pelo servidor pelas preferencias do usuario; null = sem legenda. */
   defaultSubtitleIndex: number | null;
   /**
-   * Faixa de audio que o transcode usa: a padrao da fonte (e a que o servidor poe
-   * na TranscodingUrl quando o pedido nao escolhe outra). Vai em todo relatorio -
-   * sem ela o /Sessions mostrava AudioStreamIndex vazio.
+   * Faixa de audio que o transcode usa: a da TranscodingUrl, que e a que o
+   * ffmpeg do servidor recebe. Vai em todo relatorio - sem ela o /Sessions
+   * mostrava AudioStreamIndex vazio, e e por ela que o servidor lembra a escolha
+   * do usuario para o item (RememberAudioSelections).
    */
   audioStreamIndex: number | null;
+  /** Faixas de audio da fonte. Trocar custa um PlaybackInfo e um transcode novos. */
+  audioTracks: AudioTrack[];
 };
 
 // O Jellyfin serve a legenda no formato pedido na EXTENSAO da rota
@@ -187,6 +198,14 @@ export const planPlayback = async (params: {
   audioStreamIndex?: number;
   subtitleStreamIndex?: number;
   /**
+   * Obrigatorio para as faixas valerem: o servidor so aplica AudioStreamIndex e
+   * SubtitleStreamIndex quando o pedido traz o MediaSourceId da fonte
+   * (MediaInfoHelper.SetDeviceSpecificData). Medido: sem ele, pedir o audio 2
+   * de Succession T4E2 devolvia a TranscodingUrl com a faixa 1 e o ffmpeg
+   * mapeava 0:1.
+   */
+  mediaSourceId?: string;
+  /**
    * Era o fallback quando o container era recusado. Hoje direct play fica sempre
    * desligado (ver EnableDirectPlay abaixo), entao nao muda o pedido.
    */
@@ -210,6 +229,7 @@ export const planPlayback = async (params: {
           StartTimeTicks: startPositionTicks,
           AudioStreamIndex: params.audioStreamIndex,
           SubtitleStreamIndex: params.subtitleStreamIndex,
+          MediaSourceId: params.mediaSourceId,
           // Este aparelho nao toca nada direto (9 recusas em 9, ver deviceProfile.ts):
           // o app so toca a TranscodingUrl. O "DirectPlayError" que aparece nos
           // TranscodeReasons NAO e uma tentativa que falhou: e o rotulo padrao do
@@ -281,10 +301,28 @@ export const planPlayback = async (params: {
       // Os motivos vem na propria TranscodingUrl, que e onde o log do servidor os le.
       `motivos=${decodeURIComponent(/[?&]TranscodeReasons=([^&]*)/.exec(url)?.[1] ?? '-')}`,
   );
-  const audioStreamIndex =
-    source.DefaultAudioStreamIndex ??
-    source.MediaStreams?.find((s: MediaStream) => s.Type === 'Audio')?.Index ??
-    null;
+  const audioTracks = (source.MediaStreams ?? [])
+    .filter((s: MediaStream) => s.Type === 'Audio' && s.Index != null)
+    .map(
+      (s: MediaStream): AudioTrack => ({
+        streamIndex: s.Index!,
+        label: s.DisplayTitle ?? s.Language ?? `Áudio ${s.Index}`,
+        language: s.Language ?? '',
+      }),
+    );
+  // A faixa que o ffmpeg vai usar e a da TranscodingUrl; o pedido e o padrao da
+  // fonte so valem se ela nao disser.
+  const inUrl = Number(/[?&]AudioStreamIndex=(\d+)/.exec(url)?.[1] ?? NaN);
+  const audioStreamIndex = Number.isFinite(inUrl)
+    ? inUrl
+    : params.audioStreamIndex ??
+      source.DefaultAudioStreamIndex ??
+      audioTracks[0]?.streamIndex ??
+      null;
+  say(
+    `playback: audio=${audioStreamIndex ?? '-'}${params.audioStreamIndex != null ? ` (pedido ${params.audioStreamIndex})` : ''} ` +
+      `de ${audioTracks.length} faixa(s)`,
+  );
 
   return {
     url,
@@ -301,6 +339,7 @@ export const planPlayback = async (params: {
     subtitles,
     defaultSubtitleIndex,
     audioStreamIndex,
+    audioTracks,
   };
 };
 
