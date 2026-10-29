@@ -15,7 +15,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { BaseItemDto } from '@jellyfin/sdk/lib/generated-client/models';
 
 import { episodeCode, fetchItem } from '../api/library';
-import { fetchAutoplay, fetchNextEpisode, fetchSegments, markPlayed } from '../api/segments';
+import { fetchAutoplay, fetchNextEpisode, fetchSegments } from '../api/segments';
+import { setPlayed } from '../api/userData';
 import {
   planPlayback,
   reportProgress,
@@ -545,7 +546,7 @@ export const Player = () => {
     void (async () => {
       await stopReport(false);
       try {
-        await markPlayed(params.id, userId);
+        await setPlayed(params.id, userId, true);
         say('segmento: filme marcado como assistido');
       } catch (err: any) {
         say(`segmento: falha ao marcar como assistido (HTTP ${err?.response?.status ?? '-'})`);
@@ -603,7 +604,7 @@ export const Player = () => {
       say('proximo: Stopped do atual enviado');
       if (trigger != null && pos >= trigger) {
         try {
-          await markPlayed(params.id, userId);
+          await setPlayed(params.id, userId, true);
           say('proximo: marcado como assistido');
         } catch (err: any) {
           say(`proximo: falha ao marcar como assistido (HTTP ${err?.response?.status ?? '-'})`);

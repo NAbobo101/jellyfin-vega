@@ -30,7 +30,14 @@ type Props = {
    * tab: aba (temporadas); `selected` desenha o sublinhado.
    */
   variant?: 'primary' | 'secondary' | 'ghost' | 'tab';
+  /** Na aba, o sublinhado; no botao `compact`, o icone no acento (estado ligado). */
   selected?: boolean;
+  /**
+   * So o icone, redondo; o rotulo aparece quando o botao ganha o foco. Para as
+   * acoes secundarias dos Detalhes (assistido, favorito), que nao cabem por
+   * extenso na largura da coluna ao lado da capa.
+   */
+  compact?: boolean;
   /** Margens e posicao do botao. */
   style?: StyleProp<ViewStyle>;
   /** Caixa interna (a que muda de cor e cresce): alinhamento, largura minima. */
@@ -59,6 +66,7 @@ export const Focusable = ({
   disabled,
   variant = 'secondary',
   selected,
+  compact,
   style,
   contentStyle,
   testID,
@@ -72,6 +80,8 @@ export const Focusable = ({
   }, [scope, onFocus]);
   const { focused, scale, handleFocus, handleBlur } = useFocusScale(notify, 1.05);
   const textColor = focused ? colors.onFocus : disabled ? colors.textFaint : colors.text;
+  const iconColor = compact && selected && !focused ? colors.accent : textColor;
+  const iconOnly = compact && !focused && Boolean(icon);
 
   return (
     <Pressable
@@ -93,20 +103,28 @@ export const Focusable = ({
           styles[variant],
           focused && styles.focused,
           disabled && styles.disabled,
+          iconOnly && styles.iconOnly,
           contentStyle,
           { transform: [{ scale }] },
         ]}>
-        {icon ? <Image source={icons[icon]} style={[styles.icon, { tintColor: textColor }]} /> : null}
-        <Text
-          numberOfLines={1}
-          style={[
-            styles.label,
-            variant === 'ghost' && styles.labelGhost,
-            variant === 'tab' && !selected && !focused && styles.labelTabIdle,
-            { color: variant === 'tab' && !selected && !focused ? colors.textDim : textColor },
-          ]}>
-          {label}
-        </Text>
+        {icon ? (
+          <Image
+            source={icons[icon]}
+            style={[styles.icon, iconOnly && styles.iconAlone, { tintColor: iconColor }]}
+          />
+        ) : null}
+        {iconOnly ? null : (
+          <Text
+            numberOfLines={1}
+            style={[
+              styles.label,
+              variant === 'ghost' && styles.labelGhost,
+              variant === 'tab' && !selected && !focused && styles.labelTabIdle,
+              { color: variant === 'tab' && !selected && !focused ? colors.textDim : textColor },
+            ]}>
+            {label}
+          </Text>
+        )}
         {variant === 'tab' && selected && !focused ? <Animated.View style={styles.tabMark} /> : null}
       </Animated.View>
     </Pressable>
@@ -129,6 +147,9 @@ const styles = StyleSheet.create({
   focused: { backgroundColor: colors.focus },
   disabled: { opacity: 0.45 },
   icon: { width: 18, height: 18, marginRight: spacing.sm, marginLeft: -spacing.xs },
+  // Mesma altura do botao com texto: so a largura encolhe.
+  iconOnly: { paddingHorizontal: spacing.sm + 2 },
+  iconAlone: { marginRight: 0, marginLeft: 0 },
   label: { fontSize: font.body, fontWeight: '600' },
   labelGhost: { fontWeight: '500' },
   labelTabIdle: { fontWeight: '500' },
