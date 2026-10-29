@@ -3,7 +3,7 @@
 # pelo controle e mede o que da para medir de fora (tempos, heap, erros, pedidos).
 #
 # Uso:  tools/e2e/run.sh [cenario...]     (sem argumento: todos, exceto player)
-#       PLAYER=1 tools/e2e/run.sh player segments  (so depois de conferir /Sessions livre!)
+#       PLAYER=1 tools/e2e/run.sh player segments audio  (so depois de conferir /Sessions livre!)
 #
 # Regras do servidor do Joao que a bateria respeita:
 #  - play SO em "A Noite dos Mortos-Vivos" (TEST_ITEM em lib.sh) e em ARQUIVOS LOCAIS
@@ -418,7 +418,7 @@ s_segments() {
   # (d) Maquina de Guerra (filme): "Pular creditos" leva ao fim - Stopped, assistido, sai.
   restart_app
   wait_for "Home pronta" 40
-  if ! open_by_search guerra "$MAQ_GUERRA" Filmes; then fail "Maquina de Guerra nao achado - nada tocado"; key KEY_BACK 2; return; fi
+  if ! open_by_search maquina "$MAQ_GUERRA" Filmes; then fail "Maquina de Guerra nao achado - nada tocado"; key KEY_BACK 2; return; fi
   mark
   enter 3
   expect "filme: primeiro quadro" "primeiro quadro apos" 90
@@ -437,6 +437,213 @@ s_segments() {
   expect_not "nenhum erro fatal do player" "fatal=true"
 }
 
+# --------------------------------------------------------------------------------------
+# Novidades de 29/10 (comparacao com o web oficial): Esportes, favoritos, assistido e
+# troca de audio. Locale C no conteiner: letra acentuada no regex vai como .{1,2}.
+
+# Nos Detalhes ja abertos: direita ate o log dizer que o foco esta no botao pedido
+# (Assistido ou Favorito). Devolve o estado lido: sim/nao.
+details_to() { # details_to Assistido|Favorito
+  local alvo="$1" n=0 estado=""
+  while [ "$n" -lt 4 ]; do
+    mark
+    key KEY_RIGHT 1.5
+    estado=$(since_mark | grep -aoE "details: foco $alvo \((sim|nao)\)" | tail -1 | sed -E 's/.*\((sim|nao)\)/\1/')
+    [ -n "$estado" ] && { echo "$estado"; return 0; }
+    n=$((n + 1))
+  done
+  return 1
+}
+
+# Le de novo o estado do botao focado (esquerda e direita de volta), antes de outro OK.
+details_reread() { # details_reread Assistido|Favorito
+  mark
+  key KEY_LEFT 1.3
+  key KEY_RIGHT 1.5
+  since_mark | grep -aoE "details: foco $1 \((sim|nao)\)" | tail -1 | sed -E 's/.*\((sim|nao)\)/\1/'
+}
+
+s_novidades() {
+  scenario "Novidades: Favoritos e Esportes na Home, grade de Esportes, Videos na busca, assistido e favorito"
+  restart_app
+  wait_for "Home pronta" 40
+  if home_row favorites; then
+    report "  ok    linha Favoritos na Home"; CHECKS=$((CHECKS + 1))
+    shot novidades-favoritos
+  else
+    fail "linha Favoritos nao encontrada"
+  fi
+
+  # Bibliotecas: Colecoes, Esportes, Filmes, ... -> Esportes e a segunda.
+  home_row views || { fail "linha Bibliotecas nao encontrada"; return; }
+  keys KEY_LEFT 8 1
+  mark
+  key KEY_RIGHT 1
+  enter 4
+  expect "abriu Esportes" "Home -> Library: Esportes" 10
+  expect "biblioteca homevideos" "tela Library: Esportes .* tipo=homevideos" 10
+  # Sem contagem fixa: o acervo de Esportes muda (em 29/10 caiu de 14 para 9 durante os testes).
+  expect "grade carregou os videos" "Library Esportes: [1-9][0-9]* itens carregados" 20
+  note "$(since_mark | grep -aoE 'Library Esportes: [0-9]+ itens carregados' | tail -1)"
+  sleep 2
+  shot novidades-esportes
+  expect_not "nenhuma tela aberta sem querer" "tela Details"
+  key KEY_BACK 2.5
+
+  # Busca: os jogos aparecem no grupo Videos.
+  if ! header_to Buscar; then fail "nao achou Buscar"; return; fi
+  enter 3
+  type_text "ufc" 4
+  key KEY_BACK 2.5
+  expect "busca com o grupo Videos" "Busca linhas: .*V.{1,2}deos=[0-9]+" 15
+  note "$(since_mark | grep -a 'Busca linhas:' | tail -1 | sed 's/.*Busca linhas: //')"
+  shot novidades-busca-videos
+  key KEY_BACK 2; key KEY_BACK 2
+
+  # Favorito em Maquina de Guerra: liga e desliga, lendo o foco antes de cada OK.
+  restart_app
+  wait_for "Home pronta" 40
+  local estado
+  # "maquina": com "guerra" ele vem em 28o de 39 filmes e o open_by_search tenta 8.
+  if open_by_search maquina "$MAQ_GUERRA" Filmes; then
+    estado=$(details_to Assistido)
+    if [ -n "$estado" ]; then
+      report "  ok    foco no botao Assistido ($estado)"; CHECKS=$((CHECKS + 1))
+      shot novidades-assistido-rotulo
+    else
+      fail "foco nao chegou ao botao Assistido"
+    fi
+    mark
+    key KEY_RIGHT 1.5
+    estado=$(since_mark | grep -aoE "details: foco Favorito \((sim|nao)\)" | tail -1 | sed -E 's/.*\((sim|nao)\)/\1/')
+    if [ "$estado" = "nao" ]; then
+      shot novidades-favorito-rotulo
+      mark
+      enter 2.5
+      expect "favorito ligado" "userdata: $MAQ_GUERRA favorito=true" 10
+      if [ "$(details_reread Favorito)" = "sim" ]; then
+        mark
+        enter 2.5
+        expect "favorito desligado (volta ao original)" "userdata: $MAQ_GUERRA favorito=false" 10
+      else
+        fail "foco saiu do Favorito depois do OK - segundo OK nao dado (Maquina de Guerra ficou favorita)"
+      fi
+    else
+      fail "Favorito de Maquina de Guerra nao estava desligado ('$estado') - nada mudado"
+    fi
+    key KEY_BACK 2; key KEY_BACK 2
+  else
+    fail "Maquina de Guerra nao achado"; key KEY_BACK 2
+  fi
+
+  # Assistido em Succession T4E2: termina DESMARCADO, que e o estado da tabela de
+  # restauracao (o autoplay do cenario segments o marca).
+  restart_app
+  wait_for "Home pronta" 40
+  if open_by_search ensaio "$SUCC_T4E2" Epis; then
+    estado=$(details_to Assistido)
+    local n=0
+    while [ -n "$estado" ] && [ "$n" -lt 3 ]; do
+      mark
+      enter 2.5
+      if [ "$estado" = "sim" ]; then
+        expect "T4E2 desmarcado" "userdata: $SUCC_T4E2 assistido=false" 10
+      else
+        expect "T4E2 marcado" "userdata: $SUCC_T4E2 assistido=true" 10
+      fi
+      estado=$(details_reread Assistido)
+      n=$((n + 1))
+      # Uma ida e volta feita e o item ja desmarcado: para.
+      [ "$n" -ge 2 ] && [ "$estado" = "nao" ] && break
+    done
+    if [ "$estado" = "nao" ]; then
+      report "  ok    T4E2 termina desmarcado"; CHECKS=$((CHECKS + 1))
+    else
+      fail "T4E2 nao terminou desmarcado ('$estado')"
+    fi
+    key KEY_BACK 2; key KEY_BACK 2
+  else
+    fail "Succession T4E2 nao achado"; key KEY_BACK 2
+  fi
+  STEP_MARK=$SCEN_MARK
+  expect_not "nenhum erro de JS" "GLOBAL (FATAL|ERRO)"
+  expect_not "nada tocou" "playback:"
+}
+
+s_audio() {
+  scenario "Troca de audio no player e idioma levado ao proximo episodio (Succession T4E2 -> T4E3)"
+  if [ "${PLAYER:-0}" != "1" ]; then note "pulado: rode com PLAYER=1 depois de conferir /Sessions"; return; fi
+  local atual alvo nome l1 l2 n foco
+  restart_app
+  wait_for "Home pronta" 40
+  if ! open_by_search ensaio "$SUCC_T4E2" Epis; then fail "Succession T4E2 nao achado - nada tocado"; key KEY_BACK 2; return; fi
+  mark
+  enter 3
+  expect "T4E2: primeiro quadro" "primeiro quadro apos" 90
+  atual=$(since_mark | grep -aoE 'playback: audio=[0-9]+' | tail -1 | sed 's/.*=//')
+  note "faixa de abertura: ${atual:-?} ($(since_mark | grep -aoE 'playback: audio=[^·]*' | tail -1))"
+  # A outra faixa: 1 = Turco (padrao do arquivo), 2 = Ingles.
+  if [ "$atual" = "1" ]; then alvo=2; nome=English; else alvo=1; nome=Turkish; fi
+  sleep 3
+
+  # Menu do ↑: sobe ate a linha Audio, lendo o foco.
+  mark
+  key KEY_UP 2
+  n=0
+  until since_mark | grep -aqE 'faixas: foco .{1,2}udio' || [ "$n" -ge 4 ]; do key KEY_UP 1.2; n=$((n + 1)); done
+  if ! since_mark | grep -aqE 'faixas: foco .{1,2}udio'; then fail "linha Audio nao apareceu no menu"; key KEY_BACK 2; key KEY_BACK 4; return; fi
+  report "  ok    linha Audio no menu"; CHECKS=$((CHECKS + 1))
+  shot audio-menu
+  mark
+  enter 2
+  expect "lista de audio abriu" "faixas: foco (Turkish|English)" 5
+  shot audio-lista
+  # Ate a faixa alvo, lendo o foco.
+  n=0
+  foco=$(since_mark | grep -aoE 'faixas: foco (Turkish|English)' | tail -1)
+  until [ "$foco" = "faixas: foco $nome" ] || [ "$n" -ge 3 ]; do
+    if [ "$alvo" = "2" ]; then key KEY_DOWN 1.2; else key KEY_UP 1.2; fi
+    foco=$(since_mark | grep -aoE 'faixas: foco (Turkish|English)' | tail -1)
+    n=$((n + 1))
+  done
+  if [ "$foco" != "faixas: foco $nome" ]; then fail "foco nao chegou a $nome"; key KEY_BACK 2; key KEY_BACK 4; return; fi
+  mark
+  enter 3
+  expect "troca pedida" "player: audio $alvo \([a-z]+\), recarregando" 5
+  expect "PlaybackInfo com a faixa (MediaSourceId)" "playback: audio=$alvo \(pedido $alvo\)" 30
+  expect "primeiro quadro depois da troca" "primeiro quadro apos" 60
+  expect "audio e video em buffers separados (TS)" "hls: buffers=audio,video" 30
+  expect_count "um PlaybackInfo pela troca" "pedindo PlaybackInfo" 1 1
+  sleep 4
+  shot audio-trocado
+
+  # Idioma levado ao proximo: creditos, autoplay, T4E3 ja na faixa escolhida.
+  seek_near 3149
+  mark
+  expect "T4E2: cartao do proximo" "proximo: cartao em 31[0-9]{2}\.[0-9]s" 90
+  expect "T4E2: autoplay" "proximo: avancando \(autoplay\) -> 500e6475" 20
+  expect "T4E3: idioma do anterior" "audio: idioma do episodio anterior '[a-z]+' -> faixa $alvo" 20
+  expect "T4E3: PlaybackInfo ja com a faixa" "playback: audio=$alvo \(pedido $alvo\)" 30
+  expect "T4E3: primeiro quadro" "primeiro quadro apos" 90
+  l1=$(scen_line "pedindo PlaybackInfo \(item 500e6475\)")
+  l2=$(scen_line "proximo: avancando")
+  CHECKS=$((CHECKS + 1))
+  if [ -n "$l1" ] && [ -n "$l2" ] && [ "$l1" -gt "$l2" ]; then
+    report "  ok    nenhum PlaybackInfo do T4E3 antes da confirmacao (linha $l1 > $l2)"
+  else
+    report "  FALHA PlaybackInfo do T4E3 antes da confirmacao (linhas '$l1' e '$l2')"
+    FAILS=$((FAILS + 1))
+  fi
+  sleep 3
+  shot audio-proximo
+  mark
+  key KEY_BACK 4
+  expect "T4E3: saiu" "mem Player saida" 10
+  STEP_MARK=$SCEN_MARK
+  expect_not "nenhum erro de JS" "GLOBAL (FATAL|ERRO)"
+  expect_not "nenhum erro fatal do player" "fatal=true"
+}
+
 s_final() {
   scenario "Resumo"
   STEP_MARK=0
@@ -450,7 +657,7 @@ s_final() {
   report "RESULTADO: $((CHECKS - FAILS))/$CHECKS ok, $FAILS falha(s)"
 }
 
-if [ "$#" -eq 0 ]; then set -- boot home library details_stress search ondemand series settings player segments; fi
+if [ "$#" -eq 0 ]; then set -- boot home library details_stress search ondemand series settings novidades player segments audio; fi
 for s in "$@"; do "s_$s"; done
 s_final
 exit "$FAILS"

@@ -4,6 +4,7 @@ import { TVFocusGuideView } from '@amazon-devices/react-native-kepler';
 
 import { icons } from '../assets';
 import { Focusable } from './Focusable';
+import { say } from '../debug/log';
 import { colors, font, spacing } from '../theme';
 
 /**
@@ -110,8 +111,11 @@ export const SubtitleMenu = ({
     }
   }, []);
 
+  // O foco vai ao log, como no OptionMenu: a bateria so aperta OK depois de ler
+  // em qual linha esta (Audio, uma faixa, Sincronia...).
   const aoFocar = useCallback((index: number) => {
     setFocado(index);
+    say(`faixas: foco ${entries[index]?.label ?? index}`);
 
     let proximo = topo.current;
     if (index < proximo) proximo = index;
@@ -123,7 +127,7 @@ export const SubtitleMenu = ({
       // ao repeat do direcional e o foco sai da janela.
       scroll.current?.scrollTo({ y: proximo * ROW_HEIGHT, animated: false });
     }
-  }, []);
+  }, [entries]);
 
   const paginas = Math.ceil(entries.length / VISIBLE_ROWS);
   const pagina = Math.floor(focado / VISIBLE_ROWS) + 1;
