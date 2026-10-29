@@ -252,6 +252,9 @@ open_by_search() {
   local termo="$1" id="$2" tipo="$3" linhas desce n
   header_to Buscar || return 1
   enter 3
+  # Sem a tela da busca, digitar e o Voltar seguinte fecham o app (medido na TV em 29/10:
+  # o OK em Buscar se perdeu e o Voltar levou a TV para a tela inicial do Fire TV).
+  wait_for "tela Search" 8 || return 1
   type_text "$termo" 4
   key KEY_BACK 2.5
   wait_for "Busca linhas:" 15 || return 1
