@@ -28,8 +28,12 @@ type Props = {
    * secondary: botao comum, vidro translucido - aparece sobre qualquer backdrop.
    * ghost: so texto; para acoes discretas e itens de lista.
    * tab: aba (temporadas); `selected` desenha o sublinhado.
+   * outline: escuro translucido com borda branca e texto em negrito; sobre o
+   * video (botao de pular trecho).
    */
-  variant?: 'primary' | 'secondary' | 'ghost' | 'tab';
+  variant?: 'primary' | 'secondary' | 'ghost' | 'tab' | 'outline';
+  /** Quanto cresce com o foco. Padrao 1.05. */
+  focusScale?: number;
   /** Na aba, o sublinhado; no botao `compact`, o icone no acento (estado ligado). */
   selected?: boolean;
   /**
@@ -65,6 +69,7 @@ export const Focusable = ({
   onFocus,
   disabled,
   variant = 'secondary',
+  focusScale = 1.05,
   selected,
   compact,
   style,
@@ -78,7 +83,7 @@ export const Focusable = ({
     noteFocus(scope, pressRef.current);
     onFocus?.();
   }, [scope, onFocus]);
-  const { focused, scale, handleFocus, handleBlur } = useFocusScale(notify, 1.05);
+  const { focused, scale, handleFocus, handleBlur } = useFocusScale(notify, focusScale);
   const textColor = focused ? colors.onFocus : disabled ? colors.textFaint : colors.text;
   const iconColor = compact && selected && !focused ? colors.accent : textColor;
   const iconOnly = compact && !focused && Boolean(icon);
@@ -102,6 +107,7 @@ export const Focusable = ({
           styles.base,
           styles[variant],
           focused && styles.focused,
+          focused && variant === 'outline' && styles.outlineFocused,
           disabled && styles.disabled,
           iconOnly && styles.iconOnly,
           contentStyle,
@@ -119,6 +125,7 @@ export const Focusable = ({
             style={[
               styles.label,
               variant === 'ghost' && styles.labelGhost,
+              variant === 'outline' && styles.labelOutline,
               variant === 'tab' && !selected && !focused && styles.labelTabIdle,
               { color: variant === 'tab' && !selected && !focused ? colors.textDim : textColor },
             ]}>
@@ -144,7 +151,17 @@ const styles = StyleSheet.create({
   secondary: { backgroundColor: colors.glass },
   ghost: { backgroundColor: 'transparent', paddingHorizontal: spacing.md },
   tab: { backgroundColor: 'transparent', paddingHorizontal: spacing.md, paddingBottom: spacing.sm + 2 },
+  // Borda num View, nunca no Text: Text com borderWidth + padding vira caixa alta no Vega.
+  outline: {
+    backgroundColor: 'rgba(20,20,20,0.6)',
+    borderWidth: 2,
+    borderColor: 'rgba(255,255,255,0.85)',
+    borderRadius: 5,
+    paddingVertical: spacing.sm + 1,
+    paddingHorizontal: spacing.lg - 2,
+  },
   focused: { backgroundColor: colors.focus },
+  outlineFocused: { borderColor: colors.focus },
   disabled: { opacity: 0.45 },
   icon: { width: 18, height: 18, marginRight: spacing.sm, marginLeft: -spacing.xs },
   // Mesma altura do botao com texto: so a largura encolhe.
@@ -152,6 +169,7 @@ const styles = StyleSheet.create({
   iconAlone: { marginRight: 0, marginLeft: 0 },
   label: { fontSize: font.body, fontWeight: '600' },
   labelGhost: { fontWeight: '500' },
+  labelOutline: { fontSize: font.heading, fontWeight: '700' },
   labelTabIdle: { fontWeight: '500' },
   tabMark: {
     position: 'absolute',

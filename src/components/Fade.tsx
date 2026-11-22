@@ -10,7 +10,26 @@ type Props = {
   strength?: number;
   /** Faixas. Mais faixas, degraus menores. */
   steps?: number;
+  /**
+   * Curva propria em vez da smoothstep: pares [posicao, opacidade], com a
+   * posicao de 0 (lado opaco) a 1, em ordem. Interpolacao linear entre os pares,
+   * multiplicada por `strength`. Ex.: o degrade do HUD do player.
+   */
+  stops?: ReadonlyArray<readonly [number, number]>;
   style?: StyleProp<ViewStyle>;
+};
+
+/** Opacidade em `t` pela curva de pares (ja em ordem). */
+const alphaAt = (stops: ReadonlyArray<readonly [number, number]>, t: number) => {
+  if (t <= stops[0][0]) return stops[0][1];
+  for (let i = 1; i < stops.length; i++) {
+    const [t1, a1] = stops[i];
+    if (t <= t1) {
+      const [t0, a0] = stops[i - 1];
+      return t1 > t0 ? a0 + ((a1 - a0) * (t - t0)) / (t1 - t0) : a1;
+    }
+  }
+  return stops[stops.length - 1][1];
 };
 
 const rgb = (hex: string) => {
@@ -36,7 +55,7 @@ const snap = (dp: number) => {
  * Aqui: faixas lado a lado com as bordas alinhadas ao pixel fisico (medidas pelo
  * onLayout). Cada pixel fica sob uma unica faixa e nenhuma fresta sobra.
  */
-const FadeView = ({ edge, color, strength = 1, steps = 40, style }: Props) => {
+const FadeView = ({ edge, color, strength = 1, steps = 40, stops, style }: Props) => {
   const [length, setLength] = useState(0);
 
   const onLayout = (e: LayoutChangeEvent) => {
@@ -54,11 +73,11 @@ const FadeView = ({ edge, color, strength = 1, steps = 40, style }: Props) => {
       if (end <= start) continue;
       // k = 0 junto a borda opaca; amostra no meio da faixa, curva smoothstep.
       const t = (k + 0.5) / steps;
-      const alpha = strength * (1 - t * t * (3 - 2 * t));
+      const alpha = strength * (stops?.length ? alphaAt(stops, t) : 1 - t * t * (3 - 2 * t));
       out.push({ start, size: end - start, color: `rgba(${c},${alpha.toFixed(3)})` });
     }
     return out;
-  }, [length, color, strength, steps]);
+  }, [length, color, strength, steps, stops]);
 
   return (
     <View pointerEvents="none" onLayout={onLayout} style={[{ position: 'absolute' }, style]}>

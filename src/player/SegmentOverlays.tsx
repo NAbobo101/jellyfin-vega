@@ -29,7 +29,14 @@ export const SkipOverlay = ({
 }) => (
   <TVFocusGuideView style={styles.skip} trapFocusUp trapFocusDown trapFocusLeft trapFocusRight>
     {note ? <Text style={styles.skipNote}>{note}</Text> : null}
-    <Focusable label={label} icon={icon} variant="secondary" hasTVPreferredFocus onPress={onPress} />
+    <Focusable
+      label={label}
+      icon={icon}
+      variant="outline"
+      focusScale={1.06}
+      hasTVPreferredFocus
+      onPress={onPress}
+    />
   </TVFocusGuideView>
 );
 
@@ -84,7 +91,6 @@ export const NextUpCard = ({
         <Focusable
           label={kind === 'still' ? 'Continuar assistindo' : 'Assistir agora'}
           icon="play"
-          variant="primary"
           hasTVPreferredFocus
           onPress={onWatch}
         />
@@ -98,25 +104,38 @@ export const NextUpCard = ({
   );
 };
 
-const PANEL = {
-  backgroundColor: 'rgba(16,16,16,0.92)',
-  borderRadius: 10,
-  borderWidth: 1,
-  borderColor: 'rgba(255,255,255,0.08)',
+/** Sombra suave sob os paineis (o Vega pode ignorar; nao depende dela para ler). */
+const SHADOW = {
+  shadowColor: '#000000',
+  shadowOffset: { width: 0, height: 8 },
+  shadowOpacity: 0.6,
+  shadowRadius: 20,
 } as const;
 
+// O degrade diagonal do web (rgba 24 -> 10) vira cor solida: faixas de degrade
+// num cartao inteiro custam sobredesenho no Stick, e a diferenca nao se ve a 3 m.
+const PANEL = {
+  ...SHADOW,
+  backgroundColor: 'rgba(18,18,18,0.93)',
+  borderRadius: 9,
+} as const;
+
+/** Margem lateral do HUD do player (4,5% da largura), a mesma dos controles. */
+const SIDE = '4.5%';
+
 const styles = StyleSheet.create({
-  // Acima da barra de controles (que ocupa ~130 dp do rodape), no canto direito:
+  // Acima do HUD (titulo e barra ocupam ~170 dp do rodape), no canto direito:
   // a legenda fica no centro.
   skip: {
     position: 'absolute',
-    right: spacing.xl,
-    bottom: 130,
+    right: SIDE,
+    bottom: 170,
     alignItems: 'flex-end',
     zIndex: 7,
   },
   skipNote: {
-    ...PANEL,
+    backgroundColor: 'rgba(20,20,20,0.6)',
+    borderRadius: 5,
     color: colors.text,
     fontSize: font.small,
     paddingHorizontal: spacing.md,
@@ -127,13 +146,13 @@ const styles = StyleSheet.create({
   card: {
     ...PANEL,
     position: 'absolute',
-    right: spacing.xl,
-    bottom: spacing.xl,
+    right: SIDE,
+    bottom: 36,
     width: 380,
     padding: spacing.md,
     zIndex: 7,
   },
-  heading: { color: colors.textDim, fontSize: font.small, fontWeight: '600' },
+  heading: { color: 'rgba(255,255,255,0.7)', fontSize: font.small, fontWeight: '600' },
   cardBody: { flexDirection: 'row', marginTop: spacing.sm },
   thumbFrame: {
     width: 144,
