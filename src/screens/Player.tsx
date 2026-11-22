@@ -1,5 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import {
+  ActivityIndicator,
+  Animated,
+  Image,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from 'react-native';
 import {
   KeplerVideoSurfaceView,
 } from '@amazon-devices/react-native-w3cmedia';
@@ -85,6 +93,52 @@ const SKIP_VISIBLE_MS = 8000;
 const NEXT_COUNTDOWN_SECONDS = 10;
 const EVENT_KEY_DOWN = 0;
 
+// --- HUD (visual "streaming", o mesmo do jellyfin-web do servidor) ------------------
+/** Mostrar/esconder o HUD: opacidade + deslize vertical. */
+const HUD_ANIM_MS = 250;
+/** Deslize do HUD ao esconder, em dp (1.2em no web). */
+const HUD_SLIDE = 16;
+/** Degrade preto de baixo para cima: 92% -> 65% (30%) -> 25% (65%) -> transparente. */
+const HUD_FADE = [
+  [0, 0.92],
+  [0.3, 0.65],
+  [0.65, 0.25],
+  [1, 0],
+] as const;
+/** Progresso assistido: vermelho. Buffer e trilho em branco translucido. */
+const BAR_PLAYED = '#e50914';
+/** Espessura da barra em repouso e durante o scrubbing (0.28em e 0.55em no web). */
+const BAR_HEIGHT = 4;
+const BAR_HEIGHT_ACTIVE = 8;
+/** Bolinha vermelha com contorno branco: so aparece no scrubbing. */
+const KNOB_SIZE = 14;
+/** Balao com o tempo-alvo acima da bolinha. */
+const BUBBLE_WIDTH = 64;
+
+/**
+ * Fim do buffer do player em torno de `t` (tempo de STREAM). Le o
+ * `buffered` do VideoPlayer, o mesmo que o hls.js consulta; qualquer falha
+ * devolve `t` (a faixa do buffer so nao aparece).
+ */
+const bufferedEndAt = (handler: VideoHandler | null, t: number): number => {
+  try {
+    const ranges = (handler?.instance as any)?.buffered;
+    if (!ranges) return t;
+    for (let i = 0; i < ranges.length; i++) {
+      if (ranges.start(i) <= t + 0.5 && t <= ranges.end(i)) return ranges.end(i);
+    }
+  } catch {
+    // sem buffer legivel: sem faixa
+  }
+  return t;
+};
+
+/** "Termina às 21:43": agora + o que falta. */
+const endsAtLabel = (remainingSeconds: number) => {
+  const d = new Date(Date.now() + remainingSeconds * 1000);
+  return `Termina às ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
+
 const MOVIE_SKIPPABLE: SegmentKind[] = [...SKIPPABLE, 'Outro'];
 
 type SkipState = { segment: Segment; mode: 'ask' | 'skipped' };
@@ -118,6 +172,13 @@ export const Player = () => {
   const [error, setError] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
   const [position, setPosition] = useState(0);
+  /** Fim do buffer, em tempo de filme (so atualizado com o HUD na tela). */
+  const [bufferedEnd, setBufferedEnd] = useState(0);
+  /**
+   * Barra "em foco": depois de um ← → ela engrossa e mostra a bolinha e o balao,
+   * ate o HUD esconder (o equivalente ao foco no slider do web).
+   */
+  const [scrubbingUi, setScrubbingUi] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [subtitleMenu, setSubtitleMenu] = useState(false);
   const [subtitleStream, setSubtitleStream] = useState<number | null>(null);
@@ -479,6 +540,7 @@ export const Player = () => {
       const target = Math.max(0, end > 0 ? Math.min(base + delta, end - 1) : base + delta);
       scrubTargetRef.current = target;
       setPosition(target);
+      setScrubbingUi(true);
       if (seekTimerRef.current) clearTimeout(seekTimerRef.current);
       seekTimerRef.current = setTimeout(commitSeek, SEEK_COMMIT_MS);
     },
@@ -753,6 +815,28 @@ export const Player = () => {
   useEffect(() => {
     controlsVisibleRef.current = controlsVisible;
   }, [controlsVisible]);
+
+  // HUD: entra e sai com opacidade + deslize, no driver nativo. Ao sair, so
+  // desmonta depois da animacao - montado, ele nao custa nada parado.
+  const hudAnim = useRef(new Animated.Value(1)).current;
+  const [hudMounted, setHudMounted] = useState(true);
+  useEffect(() => {
+    if (controlsVisible) setHudMounted(true);
+    else setScrubbingUi(false);
+    const anim = Animated.timing(hudAnim, {
+      toValue: controlsVisible ? 1 : 0,
+      duration: HUD_ANIM_MS,
+      useNativeDriver: true,
+    });
+    anim.start(({ finished }) => {
+      if (finished && !controlsVisible && !cancelledRef.current) setHudMounted(false);
+    });
+    return () => anim.stop();
+  }, [controlsVisible, hudAnim]);
+  // Um no so (a tela re-renderiza 4x/s com o HUD aberto).
+  const hudSlide = useRef(
+    hudAnim.interpolate({ inputRange: [0, 1], outputRange: [HUD_SLIDE, 0] }),
+  ).current;
   const triedTranscodeRef = useRef(false);
 
   const startPlayback = useCallback(
@@ -882,6 +966,7 @@ export const Player = () => {
             const scrubbing = scrubTargetRef.current != null || landingRef.current != null;
             if (!cancelledRef.current && controlsVisibleRef.current && !scrubbing) {
               setPosition(absoluto);
+              setBufferedEnd(bufferedEndAt(handlerRef.current, seconds) + streamOffsetRef.current);
             }
             // Botao de pular e cartao do proximo: alguns segmentos em memoria, sem rede.
             if (!cancelledRef.current) evaluateRef.current(absoluto);
@@ -1334,6 +1419,8 @@ export const Player = () => {
   const duration = runtime || handlerRef.current?.duration || 0;
   const progress = duration > 0 ? Math.min(1, position / duration) : 0;
   const remaining = Math.max(0, duration - position);
+  const bufferedProgress =
+    duration > 0 ? Math.max(progress, Math.min(1, bufferedEnd / duration)) : 0;
 
   // Episodio: a serie em destaque e "T1 E4 · titulo" embaixo. Filme: so o nome.
   const data = item.data;
@@ -1404,9 +1491,11 @@ export const Player = () => {
         </View>
       ) : null}
 
-      {controlsVisible ? (
-        <View style={styles.controls} pointerEvents="none">
-          <Fade edge="bottom" color="#000000" strength={0.92} steps={24} style={styles.controlsFade} />
+      {hudMounted ? (
+        <Animated.View
+          style={[styles.controls, { opacity: hudAnim, transform: [{ translateY: hudSlide }] }]}
+          pointerEvents="none">
+          <Fade edge="bottom" color="#000000" stops={HUD_FADE} steps={28} style={styles.controlsFade} />
           <View style={styles.controlsBody}>
             <Text style={styles.title} numberOfLines={1}>
               {title}
@@ -1416,22 +1505,27 @@ export const Player = () => {
                 {subtitle}
               </Text>
             ) : null}
-            <View style={styles.track}>
-              <View style={[styles.trackFill, { width: `${progress * 100}%` }]} />
-              <View style={[styles.knob, { left: `${progress * 100}%` }]} />
-            </View>
-            <View style={styles.timeRow}>
-              <Text style={styles.time}>{formatTime(position)}</Text>
-              <Text style={styles.time}>-{formatTime(remaining)}</Text>
+            <View style={styles.progressRow}>
+              <Text style={[styles.time, styles.timeStart]}>{formatTime(position)}</Text>
+              <ProgressBar
+                progress={progress}
+                buffered={bufferedProgress}
+                active={scrubbingUi}
+                label={formatTime(position)}
+              />
+              <Text style={[styles.time, styles.timeEnd]}>{formatTime(duration)}</Text>
             </View>
             <View style={styles.hints}>
-              <Hint icon={paused ? 'play' : 'pause'} label={paused ? 'OK continua' : 'OK pausa'} />
+              <Image source={icons[paused ? 'play' : 'pause']} style={styles.playIcon} />
+              <Text style={[styles.hintText, styles.playHint]}>{paused ? 'OK continua' : 'OK pausa'}</Text>
               <Hint icon="rewind" label="← →  10 s" />
               <Hint icon="subtitles" label="↑  Legendas e áudio" />
               <Hint icon="back" label="Voltar sai" />
+              <View style={styles.hintsGap} />
+              {duration > 0 ? <Text style={styles.endsAt}>{endsAtLabel(remaining)}</Text> : null}
             </View>
           </View>
-        </View>
+        </Animated.View>
       ) : null}
 
       {subtitleMenu && menuKind === 'audio' ? (
@@ -1490,6 +1584,44 @@ const Hint = ({ icon, label }: { icon: IconName; label: string }) => (
   </View>
 );
 
+/**
+ * Barra de progresso: trilho, buffer e assistido. No scrubbing ela engrossa e
+ * mostra a bolinha vermelha e, acima dela, o balao com o tempo-alvo. A largura
+ * vem do onLayout para o balao nao sair pelas pontas.
+ */
+const ProgressBar = ({
+  progress,
+  buffered,
+  active,
+  label,
+}: {
+  progress: number;
+  buffered: number;
+  active: boolean;
+  label: string;
+}) => {
+  const [width, setWidth] = useState(0);
+  const h = active ? BAR_HEIGHT_ACTIVE : BAR_HEIGHT;
+  const x = width * progress;
+  const bubbleLeft = Math.max(0, Math.min(width - BUBBLE_WIDTH, x - BUBBLE_WIDTH / 2));
+  return (
+    <View style={styles.bar} onLayout={e => setWidth(e.nativeEvent.layout.width)}>
+      <View style={[styles.barTrack, { height: h, borderRadius: h / 2 }]}>
+        <View style={[styles.barBuffered, { width: `${buffered * 100}%` }]} />
+        <View style={[styles.barPlayed, { width: `${progress * 100}%` }]} />
+      </View>
+      {active && width > 0 ? (
+        <>
+          <View style={[styles.knob, { left: x - KNOB_SIZE / 2 }]} />
+          <View style={[styles.bubble, { left: bubbleLeft }]}>
+            <Text style={styles.bubbleText}>{label}</Text>
+          </View>
+        </>
+      ) : null}
+    </View>
+  );
+};
+
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#000000' },
   // A surface fica no fundo; legendas e controles por cima.
@@ -1515,40 +1647,86 @@ const styles = StyleSheet.create({
   pauseIcon: { width: 34, height: 34, tintColor: '#ffffff' },
   preparing: { color: colors.text, fontSize: font.body, marginTop: spacing.md },
   preparingHint: { color: colors.textDim, fontSize: font.small, marginTop: spacing.xs },
-  controls: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 200, zIndex: 5 },
-  // Degrade do transparente ao preto: os controles ficam legiveis sem tampar o
+  // Alto: o degrade comeca bem acima do titulo e some sem marcar onde termina.
+  controls: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 260, zIndex: 5 },
+  // Degrade preto de baixo (HUD_FADE): os controles ficam legiveis sem tampar o
   // filme com um retangulo.
   controlsFade: { left: 0, right: 0, top: 0, bottom: 0 },
   controlsBody: {
     position: 'absolute',
-    left: spacing.xl,
-    right: spacing.xl,
-    bottom: spacing.lg,
+    left: '4.5%',
+    right: '4.5%',
+    bottom: 30,
   },
-  title: { color: colors.text, fontSize: font.title, fontWeight: 'bold' },
-  subtitle: { color: colors.textDim, fontSize: font.body, marginTop: 2 },
-  track: {
-    height: 4,
-    marginTop: spacing.md,
-    borderRadius: 2,
-    backgroundColor: 'rgba(255,255,255,0.25)',
-    justifyContent: 'center',
+  title: {
+    color: '#ffffff',
+    fontSize: 28,
+    lineHeight: 32,
+    fontWeight: '700',
+    letterSpacing: -0.3,
+    textShadowColor: 'rgba(0,0,0,0.6)',
+    textShadowOffset: { width: 0, height: 2 },
+    textShadowRadius: 12,
   },
-  trackFill: { height: 4, borderRadius: 2, backgroundColor: colors.accent },
+  subtitle: { color: 'rgba(255,255,255,0.72)', fontSize: font.body, marginTop: 4 },
+  progressRow: { flexDirection: 'row', alignItems: 'center', marginTop: spacing.md },
+  time: {
+    color: 'rgba(255,255,255,0.88)',
+    fontSize: 13,
+    fontVariant: ['tabular-nums'],
+  },
+  timeStart: { marginRight: spacing.md },
+  timeEnd: { marginLeft: spacing.md },
+  // Area da barra mais alta que o trilho: a bolinha e a barra grossa cabem sem
+  // empurrar a linha.
+  bar: { flex: 1, height: 20, justifyContent: 'center' },
+  barTrack: { overflow: 'hidden', backgroundColor: 'rgba(255,255,255,0.22)' },
+  barBuffered: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(255,255,255,0.42)',
+  },
+  barPlayed: { position: 'absolute', left: 0, top: 0, bottom: 0, backgroundColor: BAR_PLAYED },
   knob: {
     position: 'absolute',
-    width: 12,
-    height: 12,
-    marginLeft: -6,
-    borderRadius: 6,
-    backgroundColor: '#ffffff',
+    top: (20 - KNOB_SIZE) / 2,
+    width: KNOB_SIZE,
+    height: KNOB_SIZE,
+    borderRadius: KNOB_SIZE / 2,
+    borderWidth: 2,
+    borderColor: '#ffffff',
+    backgroundColor: BAR_PLAYED,
   },
-  timeRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: spacing.sm },
-  time: { color: colors.text, fontSize: font.small, opacity: 0.85 },
-  hints: { flexDirection: 'row', marginTop: spacing.sm },
+  bubble: {
+    position: 'absolute',
+    bottom: 22,
+    width: BUBBLE_WIDTH,
+    paddingVertical: spacing.xs,
+    borderRadius: 6,
+    backgroundColor: 'rgba(20,20,20,0.92)',
+    alignItems: 'center',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.55,
+    shadowRadius: 20,
+  },
+  bubbleText: {
+    color: '#ffffff',
+    fontSize: 13,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  // Icones e dicas em branco 85%, sem fundo; play/pausa maior.
+  hints: { flexDirection: 'row', alignItems: 'center', marginTop: spacing.sm },
+  playIcon: { width: 28, height: 28, tintColor: 'rgba(255,255,255,0.85)' },
+  playHint: { marginLeft: spacing.xs, marginRight: spacing.lg },
   hint: { flexDirection: 'row', alignItems: 'center', marginRight: spacing.lg },
-  hintIcon: { width: 14, height: 14, marginRight: spacing.xs, tintColor: colors.textDim },
-  hintText: { color: colors.textDim, fontSize: font.tiny + 1 },
+  hintIcon: { width: 16, height: 16, marginRight: spacing.xs, tintColor: 'rgba(255,255,255,0.85)' },
+  hintText: { color: 'rgba(255,255,255,0.85)', fontSize: font.tiny + 2 },
+  hintsGap: { flex: 1 },
+  endsAt: { color: 'rgba(255,255,255,0.6)', fontSize: font.small },
   subtitleLoading: {
     position: 'absolute',
     left: 0,
